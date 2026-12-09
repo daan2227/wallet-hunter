@@ -159,14 +159,29 @@ class PanelReplay(private val act: MainActivity, private val chart: GraficoTA,
         pRsi.addView(etiqueta("RSI period, oversold and overbought levels")); pRsi.addView(etRn); pRsi.addView(etRb); pRsi.addView(etRa)
         val etBn = campo("Bollinger period", "20"); val etBk = campo("Standard deviations", "2")
         pBb.addView(etiqueta("Bollinger period and width (σ)")); pBb.addView(etBn); pBb.addView(etBk)
+        val pSt = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }
+        val etSn = campo("ATR period", "10"); val etSk = campo("Multiplier", "3")
+        pSt.addView(etiqueta("Supertrend: ATR period and multiplier. Long when it turns green, short when red.")); pSt.addView(etSn); pSt.addView(etSk)
+        val pDon = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }
+        val etDe = campo("Entry: breakout of N candles", "20"); val etDs = campo("Exit: opposite of M candles", "10")
+        pDon.addView(etiqueta("Turtle rules: buy above the N-candle high, exit below the M-candle low (mirror for shorts)")); pDon.addView(etDe); pDon.addView(etDs)
+        val tvInfo = etiqueta("")
         fun pintarEst() { tvEst.text = est.nombre
             pMa.visibility = if (est == Backtest.Estrategia.CRUCE_MA) View.VISIBLE else View.GONE
             pRsi.visibility = if (est == Backtest.Estrategia.RSI) View.VISIBLE else View.GONE
-            pBb.visibility = if (est == Backtest.Estrategia.BOLLINGER) View.VISIBLE else View.GONE }
+            pBb.visibility = if (est == Backtest.Estrategia.BOLLINGER) View.VISIBLE else View.GONE
+            pSt.visibility = if (est == Backtest.Estrategia.SUPERTREND) View.VISIBLE else View.GONE
+            pDon.visibility = if (est == Backtest.Estrategia.DONCHIAN) View.VISIBLE else View.GONE
+            tvInfo.text = when (est) {
+                Backtest.Estrategia.ICHIMOKU -> "Ichimoku 9/26/52: long on a Tenkan/Kijun cross up above the cloud with Chikou above price; exit on the opposite cross or a close inside the cloud."
+                Backtest.Estrategia.SQUEEZE -> "TTM-style squeeze: waits for Bollinger inside Keltner (compression); enters in the momentum direction when it releases; exits after two weaker momentum bars."
+                else -> "" }
+            tvInfo.visibility = if (tvInfo.text.isEmpty()) View.GONE else View.VISIBLE }
         tvEst.setOnClickListener { val pm = androidx.appcompat.widget.PopupMenu(act, tvEst)
             Backtest.Estrategia.values().forEachIndexed { k, e -> pm.menu.add(0, k, k, e.nombre) }
             pm.setOnMenuItemClickListener { est = Backtest.Estrategia.values()[it.itemId]; pintarEst(); true }; pm.show() }
         caja.addView(etiqueta("Strategy")); caja.addView(tvEst); caja.addView(pMa); caja.addView(pRsi); caja.addView(pBb)
+        caja.addView(pSt); caja.addView(pDon); caja.addView(tvInfo)
         val swLargos = DexTema.casilla(act, "Long only", false) { }
         caja.addView(swLargos)
         val etSl = campo("Stop-loss % (0 = none)", "0"); val etTp = campo("Take-profit % (0 = none)", "0")
@@ -181,7 +196,9 @@ class PanelReplay(private val act: MainActivity, private val chart: GraficoTA,
                 val p = Backtest.Params(est, n(etR, 9.0).toInt().coerceIn(2, 400), n(etL, 21.0).toInt().coerceIn(3, 400),
                     n(etRn, 14.0).toInt().coerceIn(2, 100), n(etRb, 30.0).coerceIn(1.0, 99.0), n(etRa, 70.0).coerceIn(1.0, 99.0),
                     n(etBn, 20.0).toInt().coerceIn(5, 200), n(etBk, 2.0).coerceIn(0.5, 4.0), swLargos.isChecked, Simulador.COM_TAKER,
-                    n(etSl, 0.0).coerceIn(0.0, 90.0), n(etTp, 0.0).coerceIn(0.0, 1000.0), n(etAp, 1.0).toInt().coerceIn(1, 125))
+                    n(etSl, 0.0).coerceIn(0.0, 90.0), n(etTp, 0.0).coerceIn(0.0, 1000.0), n(etAp, 1.0).toInt().coerceIn(1, 125),
+                    n(etSn, 10.0).toInt().coerceIn(2, 200), n(etSk, 3.0).coerceIn(0.5, 10.0),
+                    n(etDe, 20.0).toInt().coerceIn(2, 400), n(etDs, 10.0).toInt().coerceIn(2, 400))
                 if (p.estrategia == Backtest.Estrategia.CRUCE_MA && p.rapida >= p.lenta) { aviso("The fast EMA must be shorter than the slow one"); return@setPositiveButton }
                 correr(p)
             }.setNegativeButton("Cancel", null).show()

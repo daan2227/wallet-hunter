@@ -73,4 +73,38 @@ class BacktestTest {
             for (t in r.trades) assertTrue(t.iSalida >= t.iEntrada)
         }
     }
+
+    /** Bajada, rango plano, subida fuerte y caída fuerte: todas las estrategias de tendencia deberían operar. */
+    private fun ciclo(): List<GraficoPrecio.Vela> {
+        val out = ArrayList<GraficoPrecio.Vela>(); var prev = 100f
+        for (i in 0 until 240) {
+            val c = when { i < 40 -> 120f - i * 0.5f; i < 80 -> 100f + (if (i % 2 == 0) 0.3f else -0.3f); i < 160 -> 100f + (i - 79) * 1.5f; else -> 220f - (i - 159) * 1.5f }
+            out.add(GraficoPrecio.Vela(i * 3600L, prev, maxOf(prev, c) + 0.4f, minOf(prev, c) - 0.4f, c, 10f)); prev = c
+        }
+        return out
+    }
+
+    @Test fun nuevasEstrategiasOperanSinMirarElFuturo() {
+        val v = ciclo()
+        for (e in listOf(Backtest.Estrategia.SUPERTREND, Backtest.Estrategia.DONCHIAN, Backtest.Estrategia.ICHIMOKU, Backtest.Estrategia.SQUEEZE)) {
+            val r = Backtest.ejecutar(v, Backtest.Params(e))
+            assertTrue("$e sin operaciones", r.trades.isNotEmpty())
+            assertTrue("$e debería tener un largo en la subida", r.trades.any { it.largo && it.iEntrada in 80..170 })
+            for (t in r.trades) assertEquals(v[t.iEntrada].o.toDouble(), t.entrada, 1e-6)
+            // cambiar las velas posteriores a una entrada no cambia esa entrada
+            val t0 = r.trades.first(); val corte = t0.iEntrada
+            val v2 = v.take(corte + 1) + v.drop(corte + 1).map { GraficoPrecio.Vela(it.t, 50f, 51f, 49f, 50f, 10f) }
+            val r2 = Backtest.ejecutar(v2, Backtest.Params(e))
+            assertEquals("$e", t0.iEntrada, r2.trades.first().iEntrada)
+        }
+    }
+
+    @Test fun supertrendYDonchianSoloLargos() {
+        val v = ciclo()
+        for (e in listOf(Backtest.Estrategia.SUPERTREND, Backtest.Estrategia.DONCHIAN))
+            assertTrue(Backtest.ejecutar(v, Backtest.Params(e, soloLargos = true)).trades.all { it.largo })
+        val c = Backtest.ejecutar(v, Backtest.Params(Backtest.Estrategia.DONCHIAN))
+        assertTrue(c.trades.any { !it.largo })                                        // en la caída abre cortos
+        assertEquals(1, Backtest.senalActual(v.take(120), Backtest.Params(Backtest.Estrategia.SUPERTREND)) ?: 1)
+    }
 }

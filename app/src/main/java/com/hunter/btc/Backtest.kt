@@ -11,7 +11,8 @@ package com.hunter.btc
 object Backtest {
 
     enum class Estrategia(val nombre: String) {
-        CRUCE_MA("Moving average cross"), RSI("RSI reversal"), BOLLINGER("Bollinger bounce")
+        CRUCE_MA("Moving average cross"), RSI("RSI reversal"), BOLLINGER("Bollinger bounce"),
+        SUPERTREND("Supertrend flip"), DONCHIAN("Donchian breakout (Turtle)"), ICHIMOKU("Ichimoku TK cross + cloud"), SQUEEZE("Squeeze breakout")
     }
 
     class Params(
@@ -23,6 +24,9 @@ object Backtest {
         /** Comisión por lado (0,0005 = 0,05 %). */ val comision: Double = 0.0005,
         /** Stop-loss y take-profit en % sobre la entrada (0 = sin). */ val slPct: Double = 0.0, val tpPct: Double = 0.0,
         val apalancamiento: Int = 1,
+        /** Supertrend: periodo ATR y multiplicador. */ val supN: Int = 10, val supK: Double = 3.0,
+        /** Donchian: entrada al romper el máximo/mínimo de [donEntrada] velas, salida en el contrario de [donSalida]. */
+        val donEntrada: Int = 20, val donSalida: Int = 10,
     )
 
     class Trade(val iEntrada: Int, val iSalida: Int, val largo: Boolean, val entrada: Double, val salida: Double,
@@ -71,6 +75,68 @@ object Backtest {
                     }
                 }
             }
+            else -> {}
+        }
+        val h = FloatArray(n) { v[it].h }; val l = FloatArray(n) { v[it].l }
+        fun limitar(x: Int?) = if (x == -1 && p.soloLargos) 0 else x
+        when (p.estrategia) {
+            Estrategia.SUPERTREND -> {
+                val st = IndicadoresExtra.supertrend(h, l, c, p.supN.coerceIn(2, 200), p.supK.toFloat())
+                for (i in 1 until n) if (st.dir[i] != 0 && st.dir[i - 1] != 0 && st.dir[i] != st.dir[i - 1]) out[i] = limitar(st.dir[i])
+            }
+            Estrategia.DONCHIAN -> {
+                val ne = p.donEntrada.coerceIn(2, 400); val ns = p.donSalida.coerceIn(2, 400)
+                var pos = 0
+                for (i in maxOf(ne, ns) until n) {
+                    var maxE = -Float.MAX_VALUE; var minE = Float.MAX_VALUE; for (k in i - ne until i) { maxE = maxOf(maxE, h[k]); minE = minOf(minE, l[k]) }
+                    var maxS = -Float.MAX_VALUE; var minS = Float.MAX_VALUE; for (k in i - ns until i) { maxS = maxOf(maxS, h[k]); minS = minOf(minS, l[k]) }
+                    val s = when {
+                        c[i] > maxE -> 1
+                        c[i] < minE && !p.soloLargos -> -1
+                        pos == 1 && c[i] < minS -> 0
+                        pos == -1 && c[i] > maxS -> 0
+                        else -> null
+                    }
+                    if (s != null && s != pos) { out[i] = s; pos = s }
+                }
+            }
+            Estrategia.ICHIMOKU -> {
+                val k = IndicadoresExtra.ichimoku(h, l, c)
+                var pos = 0
+                for (i in 27 until n) {
+                    val t0 = k.tenkan[i - 1]; val k0 = k.kijun[i - 1]; val t1 = k.tenkan[i]; val k1 = k.kijun[i]
+                    val a = k.spanA[i]; val b = k.spanB[i]
+                    if (t0.isNaN() || k0.isNaN() || a.isNaN() || b.isNaN()) continue
+                    val techo = maxOf(a, b); val suelo = minOf(a, b)
+                    val chikouArriba = c[i] > c[i - 26]; val chikouAbajo = c[i] < c[i - 26]
+                    val s = when {
+                        t0 <= k0 && t1 > k1 && c[i] > techo && chikouArriba -> 1
+                        t0 >= k0 && t1 < k1 && c[i] < suelo && chikouAbajo && !p.soloLargos -> -1
+                        pos == 1 && (t1 < k1 || c[i] < suelo) -> 0
+                        pos == -1 && (t1 > k1 || c[i] > techo) -> 0
+                        else -> null
+                    }
+                    if (s != null && s != pos) { out[i] = s; pos = s }
+                }
+            }
+            Estrategia.SQUEEZE -> {
+                val sq = IndicadoresExtra.squeeze(h, l, c)
+                var pos = 0
+                for (i in 2 until n) {
+                    val m = sq.momentum
+                    if (m[i].isNaN() || m[i - 1].isNaN() || m[i - 2].isNaN()) continue
+                    val suelta = sq.on[i - 1] && !sq.on[i]
+                    val s = when {
+                        suelta && m[i] > 0 -> 1
+                        suelta && m[i] < 0 && !p.soloLargos -> -1
+                        pos == 1 && m[i] < m[i - 1] && m[i - 1] < m[i - 2] -> 0      // el impulso se apaga
+                        pos == -1 && m[i] > m[i - 1] && m[i - 1] > m[i - 2] -> 0
+                        else -> null
+                    }
+                    if (s != null && s != pos) { out[i] = s; pos = s }
+                }
+            }
+            else -> {}
         }
         // Bollinger: los largos salen al tocar la media, los cortos también (vuelta a la media)
         if (p.estrategia == Estrategia.BOLLINGER) {
@@ -84,6 +150,9 @@ object Backtest {
         }
         return out
     }
+
+    /** Señal de la última vela cerrada de [v]: +1 largo, −1 corto, 0 salir, null nada nuevo. */
+    fun senalActual(v: List<GraficoPrecio.Vela>, p: Params): Int? = if (v.size < 3) null else senales(v, p).last()
 
     fun ejecutar(v: List<GraficoPrecio.Vela>, p: Params): Resultado {
         val n = v.size

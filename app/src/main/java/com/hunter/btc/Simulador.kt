@@ -93,7 +93,8 @@ class Simulador {
               var beneficio: Double = 0.0, var operaciones: Int = 0,
               /** Bot IA: temporalidad, confianza mínima (%), apalancamiento máximo, posición abierta y última vela decidida. */
               val iv: String = "", val umbral: Int = 0, val apalMax: Int = 0, var posId: Long = 0, var ultVela: Long = 0,
-              var ganadas: Int = 0) {
+              var ganadas: Int = 0,
+              /** Bot de estrategia: nombre de [Backtest.Estrategia] ("" = motor IA). */ val modo: String = "") {
         fun nivel(i: Int) = lo + (hi - lo) * i / n
         fun valor(precio: Double) = caja + base * precio
     }
@@ -577,14 +578,16 @@ class Simulador {
 
     // ── Bots ──
     /** Bot IA: abre futuros aislados de [margen] VUSD con el plan del motor IA cuando la confianza llega a [umbral]. */
-    fun crearBotIA(clave: String, activo: String, simbolo: String, iv: String, margen: Double, apalMax: Int, umbral: Int, t: Long = ahora()): String? {
+    fun crearBotIA(clave: String, activo: String, simbolo: String, iv: String, margen: Double, apalMax: Int, umbral: Int, t: Long = ahora(),
+                   modo: String = ""): String? {
         if (iv !in listOf("1m", "5m", "15m", "1h", "4h", "1d")) return "Choose a timeframe"
         if (margen < MIN_ORDEN) return "Minimum ${fmtSim(MIN_ORDEN)} $MONEDA margin per trade"
         if (apalMax !in 1..20) return "Max leverage must be 1–20x"
         if (umbral !in 30..95) return "Minimum confidence must be 30–95%"
         if (bots.any { it.tipo == "IA" && it.clave == clave }) return "There is already an AI bot on $simbolo"
         if (margen * (1 + apalMax * COM_TAKER) > fut + 1e-9) return "Not enough $MONEDA in Futures for one trade"
-        bots.add(Bot(nuevoId(), "IA", clave, activo, simbolo, t, importe = margen, iv = iv, umbral = umbral, apalMax = apalMax)); return null
+        if (modo.isNotEmpty() && Backtest.Estrategia.values().none { it.name == modo }) return "Unknown strategy"
+        bots.add(Bot(nuevoId(), "IA", clave, activo, simbolo, t, importe = margen, iv = iv, umbral = umbral, apalMax = apalMax, modo = modo)); return null
     }
 
     /** Apunta el resultado de una posición del bot IA al cerrarse del todo (TP, SL, liquidación, cierre a mano). */
@@ -600,14 +603,18 @@ class Simulador {
      * sola decisión por vela. Devuelve true si cambió algo.
      */
     fun senalIA(id: Long, dir: Int, confianza: Int, stop: Double, objetivo: Double, apalPlan: Int,
-                precio: Double, velaT: Long, t: Long = ahora()): Boolean {
+                precio: Double, velaT: Long, t: Long = ahora(), salir: Boolean = false): Boolean {
         val b = bots.firstOrNull { it.id == id && it.tipo == "IA" } ?: return false
         if (velaT <= b.ultVela || precio <= 0) return false
         b.ultVela = velaT
         val pos = posiciones.firstOrNull { it.id == b.posId }
         if (pos == null) b.posId = 0
         val fuerte = dir != 0 && confianza >= b.umbral
-        if (!fuerte) return true
+        if (!fuerte) {
+            // estrategias: señal de salida (vuelve a plano)
+            if (salir && pos != null) { cerrarFuturo(pos.id, precio, "Bot: exit signal", t); eventos.add("Strategy bot ${b.simbolo}: exit signal, position closed") }
+            return true
+        }
         val largo = dir > 0
         if (pos != null) {
             if (pos.long == largo) return true
@@ -930,7 +937,7 @@ class Simulador {
             .put("gas", b.gastado).put("lo", b.lo).put("hi", b.hi).put("n", b.n).put("inv", b.inversion).put("caja", b.caja).put("base", b.base)
             .put("cb", JSONArray().apply { b.conBase.forEach { put(it) } }).put("qc", JSONArray().apply { b.qtyCelda.forEach { put(it) } })
             .put("ben", b.beneficio).put("ops", b.operaciones).put("iv", b.iv).put("um", b.umbral).put("am", b.apalMax)
-            .put("pid", b.posId).put("uv", b.ultVela).put("gan", b.ganadas)) } })
+            .put("pid", b.posId).put("uv", b.ultVela).put("gan", b.ganadas).put("md", b.modo)) } })
         put("his", JSONArray().apply { historial.takeLast(500).forEach { h -> put(JSONObject().put("t", h.t).put("mk", h.mercado.name).put("s", h.simbolo)
             .put("ld", h.lado).put("e", h.entrada).put("x", h.salida).put("q", h.qty).put("p", h.pnl).put("c", h.comision).put("m", h.motivo).put("nt", h.nota).put("du", h.dur).put("ae", h.mae).put("fe", h.mfe)) } })
         put("pre", JSONObject().apply { precios.forEach { (k, v) -> put(k, v) } })
@@ -975,7 +982,7 @@ class Simulador {
                     b.optDouble("lo", 0.0), b.optDouble("hi", 0.0), b.optInt("n", 0), b.optDouble("inv", 0.0), b.optDouble("caja", 0.0), b.optDouble("base", 0.0),
                     BooleanArray(cb?.length() ?: 0) { cb!!.getBoolean(it) }, DoubleArray(qc?.length() ?: 0) { qc!!.getDouble(it) },
                     b.optDouble("ben", 0.0), b.optInt("ops", 0), b.optString("iv"), b.optInt("um", 0), b.optInt("am", 0),
-                    b.optLong("pid", 0), b.optLong("uv", 0), b.optInt("gan", 0))) } }
+                    b.optLong("pid", 0), b.optLong("uv", 0), b.optInt("gan", 0), b.optString("md"))) } }
             o.optJSONArray("his")?.let { a -> for (i in 0 until a.length()) { val h = a.getJSONObject(i)
                 historial.add(Operacion(h.getLong("t"), Mercado.valueOf(h.getString("mk")), h.getString("s"), h.getString("ld"), h.getDouble("e"),
                     h.getDouble("x"), h.getDouble("q"), h.getDouble("p"), h.getDouble("c"), h.getString("m"), h.optString("nt")).apply {

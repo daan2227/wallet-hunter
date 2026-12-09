@@ -365,4 +365,17 @@ class SimuladorTest {
         assertEquals("AI bot stopped", r.historial.last().motivo)
         assertTrue(s.crearBotIA("B", "", "BTC", "1h", 100.0, 3, 60, T0) != null)        // uno por par
     }
+
+    @Test fun botEstrategiaSaleConSenalDeSalida() {
+        val s = nuevo()
+        assertNull(s.crearBotIA("B", "", "BTC", "1h", 100.0, 5, 60, T0, modo = "DONCHIAN"))
+        assertTrue(s.crearBotIA("E", "", "ETH", "1h", 100.0, 5, 60, T0, modo = "NADA") != null)
+        val b = s.bots[0]
+        s.senalIA(b.id, 1, 100, 95.0, 110.0, 5, 100.0, T0, T0)
+        assertEquals(1, s.posiciones.size)
+        s.senalIA(b.id, 0, 0, 0.0, 0.0, 1, 101.0, T0 + 3600, T0 + 3600, salir = true)
+        assertTrue(s.posiciones.isEmpty()); assertEquals("Bot: exit signal", s.historial.last().motivo)
+        assertEquals(1, b.operaciones)
+        assertEquals("DONCHIAN", Simulador.deJson(s.aJson()).bots.single().modo)
+    }
 }

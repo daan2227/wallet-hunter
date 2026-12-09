@@ -476,7 +476,8 @@ class PanelTrading(private val act: MainActivity, private val activo: () -> Merc
             val pos = sim.posiciones.firstOrNull { it.id == b.posId }
             val vivo = pos?.let { p -> px?.let { p.pnl(it) } } ?: 0.0
             val total = b.beneficio + vivo
-            addView(cabeceraTarjeta("AI bot · ${b.simbolo} · ${b.iv}", DexTema.LINK, signo(total), if (total >= 0) DexTema.UP else DexTema.DOWN))
+            val nombreBot = Backtest.Estrategia.values().firstOrNull { it.name == b.modo }?.nombre?.let { "$it bot" } ?: "AI bot"
+            addView(cabeceraTarjeta("$nombreBot · ${b.simbolo} · ${b.iv}", DexTema.LINK, signo(total), if (total >= 0) DexTema.UP else DexTema.DOWN))
             addView(dato("Margin · max leverage · min confidence", "${fmtSim(b.importe)} VUSD · ${b.apalMax}x · ${b.umbral}%"))
             addView(dato("Closed trades · win rate", if (b.operaciones == 0) "0" else "${b.operaciones} · ${b.ganadas * 100 / b.operaciones}%"))
             addView(dato("Realized PnL", signo(b.beneficio), if (b.beneficio >= 0) DexTema.UP else DexTema.DOWN))
@@ -551,15 +552,26 @@ class PanelTrading(private val act: MainActivity, private val activo: () -> Merc
         alCambiar(etLo, etHi, etN) { infoGrid() }; infoGrid()
         // IA
         var ivIA = "1h"
+        var estIA = ""                                     // "" = motor IA; si no, una estrategia del Backtest
+        val tvEstIA = botonPeq("Engine: on-device AI ▾", DexTema.TXT) { }.apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) } }
         val etMarIA = numero("Margin per trade (VUSD)")
         val etApIA = numero("Max leverage (1–20)").apply { inputType = InputType.TYPE_CLASS_NUMBER; setText("3") }
         val etUmIA = numero("Min confidence % (30–95)").apply { inputType = InputType.TYPE_CLASS_NUMBER; setText("60") }
         pIA.addView(texto(AppTheme.SP_MICRO, DexTema.TXT2).apply { text = "At each closed candle the on-device AI engine scores ${a.simbolo}. On a Long or Short signal with enough confidence it opens an isolated futures position with the plan's stop and first target, and flips on a strong opposite signal. It only uses chart data. Paper trading, not advice." })
         val tvModoIA = texto(AppTheme.SP_MICRO, DexTema.TXT2).apply { setPadding(0, dp(4), 0, 0) }
-        fun modoIA() { tvModoIA.text = if (BotIA.esScalp(ivIA)) "Scalping mode: EMA 9/21, session VWAP, 3-candle momentum and order-book imbalance; stop 1.2 ATR, target 1.5× the stop, stop moves to break-even at +1R. Decides every 20 s while the DEx is open."
+        fun modoIA() { tvModoIA.text = if (estIA.isNotEmpty()) "Strategy mode: ${Backtest.Estrategia.valueOf(estIA).nombre} with default settings (test it first in Backtest). Enters on the signal with a stop at 2 ATR and a target at 3 ATR; closes on the strategy's exit signal or flips on the opposite one."
+            else if (BotIA.esScalp(ivIA)) "Scalping mode: EMA 9/21, session VWAP, 3-candle momentum and order-book imbalance; stop 1.2 ATR, target 1.5× the stop, stop moves to break-even at +1R. Decides every 20 s while the DEx is open."
             else "Swing mode: full on-device chart engine (trend, structure, RSI, MACD, patterns, levels)." }
         pIA.addView(DexTema.pestanas(act, listOf("1m" to null, "5m" to null, "15m" to null, "1h" to null, "4h" to null, "1d" to null), 3, padH = 10f) { k ->
             ivIA = listOf("1m", "5m", "15m", "1h", "4h", "1d")[k]; modoIA() })
+        tvEstIA.setOnClickListener { val pm = androidx.appcompat.widget.PopupMenu(act, tvEstIA)
+            pm.menu.add(0, 0, 0, "On-device AI engine")
+            Backtest.Estrategia.values().forEachIndexed { k, e -> pm.menu.add(0, k + 1, k + 1, e.nombre) }
+            pm.setOnMenuItemClickListener { estIA = if (it.itemId == 0) "" else Backtest.Estrategia.values()[it.itemId - 1].name
+                tvEstIA.text = "Engine: " + (if (estIA.isEmpty()) "on-device AI" else Backtest.Estrategia.valueOf(estIA).nombre) + " ▾"
+                etUmIA.isEnabled = estIA.isEmpty(); modoIA(); true }; pm.show() }
+        pIA.addView(tvEstIA, 1)
         pIA.addView(tvModoIA); modoIA()
         pIA.addView(etMarIA); pIA.addView(etApIA); pIA.addView(etUmIA)
         caja.addView(pDca); caja.addView(pGrid); caja.addView(pIA)
@@ -568,7 +580,7 @@ class PanelTrading(private val act: MainActivity, private val activo: () -> Merc
             .setPositiveButton("Start") { _, _ ->
                 val err = if (tipo == 0) sim.crearDca(a.clave, a.aJson(), a.simbolo, etDca.num(), cada)
                     else if (tipo == 2) sim.crearBotIA(a.clave, a.aJson(), a.simbolo, ivIA, etMarIA.num(),
-                        etApIA.text.toString().toIntOrNull() ?: 0, etUmIA.text.toString().toIntOrNull() ?: 0)
+                        etApIA.text.toString().toIntOrNull() ?: 0, if (estIA.isEmpty()) etUmIA.text.toString().toIntOrNull() ?: 0 else 60, modo = estIA)
                     else sim.crearGrid(a.clave, a.aJson(), a.simbolo, etLo.num(), etHi.num(), etN.text.toString().toIntOrNull() ?: 0, etInv.num(), px)
                 if (err != null) aviso(err) else {
                     if (tipo == 0) sim.procesar(a.clave, px, px, px)       // primera compra ya

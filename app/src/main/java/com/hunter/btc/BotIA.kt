@@ -7,9 +7,9 @@ package com.hunter.btc
  * hilo de la pantalla (o del job), una vez por vela cerrada.
  */
 object BotIA {
-    class Tarea(val id: Long, val clave: String, val activo: Mercado.Activo, val iv: String, val ultVela: Long)
+    class Tarea(val id: Long, val clave: String, val activo: Mercado.Activo, val iv: String, val ultVela: Long, val modo: String = "")
     class Senal(val id: Long, val clave: String, val dir: Int, val confianza: Int, val stop: Double, val objetivo: Double,
-                val apal: Int, val precio: Double, val velaT: Long)
+                val apal: Int, val precio: Double, val velaT: Long, val salir: Boolean = false)
 
     fun esScalp(iv: String) = iv == "1m" || iv == "5m"
     fun duracion(iv: String): Long = when (iv) { "1m" -> 60L; "5m" -> 300L; "15m" -> 900L; "1h" -> 3600L; "4h" -> 14_400L; "1d" -> 86_400L; else -> 3600L }
@@ -19,7 +19,7 @@ object BotIA {
         sim.bots.filter { it.tipo == "IA" }.mapNotNull { b ->
             // la siguiente vela cerrada termina en ultVela + 2·duración: antes no hay nada nuevo
             if (b.ultVela > 0 && ahora < b.ultVela + 2 * duracion(b.iv)) return@mapNotNull null
-            Mercado.Activo.deJson(b.activo)?.let { Tarea(b.id, b.clave, it, b.iv, b.ultVela) }
+            Mercado.Activo.deJson(b.activo)?.let { Tarea(b.id, b.clave, it, b.iv, b.ultVela, b.modo) }
         }
 
     /** Decisión pura sobre velas ya CERRADAS (la última es la más reciente cerrada). */
@@ -38,10 +38,28 @@ object BotIA {
         if (v.size < 2) return@mapNotNull null
         val cerradas = v.dropLast(1)
         if (cerradas.last().t <= k.ultVela) return@mapNotNull null
-        if (esScalp(k.iv)) {
+        if (k.modo.isNotEmpty()) senalEstrategia(k.id, k.clave, cerradas, k.modo)
+        else if (esScalp(k.iv)) {
             val libro = try { Scalping.desequilibrio(Mercado.libro(k.activo, 50)) } catch (e: Throwable) { null }
             senalScalp(k.id, k.clave, cerradas, libro)
         } else senalDe(k.id, k.clave, cerradas, k.activo.tipo == Mercado.Tipo.CRYPTO)
+    }
+
+    /**
+     * Bot de estrategia: la señal de [Backtest] en la última vela cerrada. Entra con
+     * stop a 2 ATR y objetivo a 3 ATR; una señal de salida (0) cierra la posición.
+     */
+    fun senalEstrategia(id: Long, clave: String, cerradas: List<GraficoPrecio.Vela>, modo: String): Senal? {
+        val est = Backtest.Estrategia.values().firstOrNull { it.name == modo } ?: return null
+        if (cerradas.size < 60) return null
+        val s = Backtest.senalActual(cerradas, Backtest.Params(est))
+        val n = cerradas.size; val p = cerradas.last().c.toDouble()
+        val atr = Indicadores.atr(FloatArray(n) { cerradas[it].h }, FloatArray(n) { cerradas[it].l }, FloatArray(n) { cerradas[it].c }, 14)[n - 1]
+            .toDouble().takeIf { !it.isNaN() && it > 0 } ?: (p * 0.01)
+        val dir = s ?: 0
+        val apal = (0.5 / (2 * atr / p)).toInt().coerceIn(1, 20)
+        return Senal(id, clave, dir, if (dir != 0) 100 else 0, if (dir >= 0) p - 2 * atr else p + 2 * atr,
+            if (dir >= 0) p + 3 * atr else p - 3 * atr, apal, p, cerradas.last().t, salir = s == 0)
     }
 
     /** Modo scalping (1m/5m): señal rápida de [Scalping] con el desequilibrio del libro. */
@@ -55,7 +73,7 @@ object BotIA {
         var cambio = false
         for (s in senales) {
             val precio = sim.precios[s.clave]?.takeIf { it > 0 } ?: s.precio
-            cambio = sim.senalIA(s.id, s.dir, s.confianza, s.stop, s.objetivo, s.apal, precio, s.velaT) or cambio
+            cambio = sim.senalIA(s.id, s.dir, s.confianza, s.stop, s.objetivo, s.apal, precio, s.velaT, salir = s.salir) or cambio
         }
         return cambio
     }
