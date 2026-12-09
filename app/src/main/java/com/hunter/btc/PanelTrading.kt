@@ -483,6 +483,38 @@ class PanelTrading(private val act: MainActivity, private val activo: () -> Merc
             addView(dato("Realized PnL", signo(b.beneficio), if (b.beneficio >= 0) DexTema.UP else DexTema.DOWN))
             addView(dato("Now", if (pos == null) (if (b.ultVela == 0L) "waiting for the first closed candle" else "flat, waiting for a signal")
                 else "${if (pos.long) "Long" else "Short"} ${pos.apal}x from ${fmtSim(pos.entrada)} · ${signo(vivo)}", if (pos == null) DexTema.TXT2 else if (vivo >= 0) DexTema.UP else DexTema.DOWN))
+        } else if (b.tipo == "FGRID") {
+            val v = px?.let { b.valorFGrid(it) }; val pnl = (v ?: b.inversion) - b.inversion
+            val lado = when (b.par.getOrNull(0)?.toInt()) { 1 -> "Long"; -1 -> "Short"; else -> "Neutral" }
+            addView(cabeceraTarjeta("Futures grid · ${b.simbolo} · $lado ${b.apalMax}x", DexTema.LINK, signo(pnl), if (pnl >= 0) DexTema.UP else DexTema.DOWN))
+            addView(dato("Range · grids", "${fmtSim(b.lo)} – ${fmtSim(b.hi)} · ${b.n}"))
+            addView(dato("Margin · value", "${fmtSim(b.inversion)} · ${v?.let { fmtSim(it) } ?: "—"} VUSD"))
+            addView(dato("Grid profit · fills", "${signo(b.beneficio)} · ${b.operaciones}", if (b.beneficio >= 0) DexTema.UP else DexTema.DOWN))
+            val neta = (0 until b.n).sumOf { if (b.conBase[it]) b.qtyCelda[it] else 0.0 }
+            addView(dato("Net position", "${if (neta >= 0) "+" else ""}${fmtCant(neta)} ${b.simbolo}"))
+            if (px != null && (px < b.lo || px > b.hi)) addView(dato("Status", "price out of range", DexTema.WARN))
+        } else if (b.tipo == "DCAM") {
+            val v = px?.let { b.valor(it) }; val pnl = (v ?: b.inversion) - b.inversion
+            addView(cabeceraTarjeta("DCA+ bot · ${b.simbolo}", DexTema.LINK, signo(pnl), if (pnl >= 0) DexTema.UP else DexTema.DOWN))
+            addView(dato("Safety orders filled", "${b.compras} / ${b.n}"))
+            addView(dato("Average · take-profit", if (b.base > 0) "${fmtSim(b.gastado / b.base)} · ${fmtSim(sim.dcamObjetivo(b))}" else "—"))
+            if (b.compras < b.n) addView(dato("Next safety order", fmtSim(sim.dcamPrecioSeg(b, b.compras + 1))))
+            addView(dato("Cycles closed · profit", "${b.operaciones} · ${signo(b.beneficio)}", if (b.beneficio >= 0) DexTema.UP else DexTema.DOWN))
+        } else if (b.tipo == "MM") {
+            val v = px?.let { b.valor(it) }; val pnl = (v ?: b.inversion) - b.inversion
+            addView(cabeceraTarjeta("Market maker · ${b.simbolo}", DexTema.LINK, signo(pnl), if (pnl >= 0) DexTema.UP else DexTema.DOWN))
+            addView(dato("Bid · ask", "${fmtSim(b.est[2])} · ${fmtSim(b.est[3])}" + if (px != null && px > 0) "  (%.3f%%)".format((b.est[3] - b.est[2]) / px * 100) else ""))
+            addView(dato("Inventory", "${fmtCant(b.base)} ${b.simbolo} + ${fmtSim(b.caja)} VUSD"))
+            addView(dato("Fills", b.operaciones.toString()))
+        } else if (b.tipo == "REBAL") {
+            val c = b.activosCesta()
+            val total = b.caja + c.withIndex().sumOf { (k, x) -> b.est[k] * (sim.precios[x.clave] ?: 0.0) }
+            val pnl = total - b.inversion
+            addView(cabeceraTarjeta("Rebalancing · ${b.simbolo}", DexTema.LINK, signo(pnl), if (pnl >= 0) DexTema.UP else DexTema.DOWN))
+            for ((k, x) in c.withIndex()) { val val0 = b.est[k] * (sim.precios[x.clave] ?: 0.0)
+                addView(dato(x.simbolo, "%.1f%% (target %.0f%%) · %s VUSD".format(if (total > 0) val0 / total * 100 else 0.0, x.peso * 100, fmtSim(val0)))) }
+            addView(dato("VUSD", "%.1f%% · %s".format(if (total > 0) b.caja / total * 100 else 0.0, fmtSim(b.caja))))
+            addView(dato("Rebalances · max drift", "${b.operaciones} · %.1f%% (trigger %.1f%%)".format(sim.rebalDesvio(b), b.par[0])))
         } else if (b.tipo == "DCA") {
             addView(cabeceraTarjeta("DCA bot · ${b.simbolo}", DexTema.LINK, "${fmtSim(b.importe)} VUSD / ${intervaloTxt(b.cadaSeg)}", DexTema.TXT))
             addView(dato("Buys done · invested", "${b.compras} · ${fmtSim(b.gastado)} VUSD"))
@@ -499,15 +531,17 @@ class PanelTrading(private val act: MainActivity, private val activo: () -> Merc
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END; setPadding(0, dp(6), 0, 0)
             addView(botonPeq("Stop", DexTema.DOWN) {
                 val p = precioDe(b.clave)
-                if ((b.tipo == "GRID" || (b.tipo == "IA" && b.posId != 0L)) && p == null) { aviso("No price for ${b.simbolo} yet"); return@botonPeq }
-                val nombre = when (b.tipo) { "GRID" -> "grid"; "IA" -> "AI"; else -> "DCA" }
+                if ((b.tipo in listOf("GRID", "FGRID", "DCAM", "MM") || (b.tipo == "IA" && b.posId != 0L)) && p == null) { aviso("No price for ${b.simbolo} yet"); return@botonPeq }
+                val nombre = when (b.tipo) { "GRID" -> "grid"; "IA" -> "AI"; "FGRID" -> "futures grid"; "DCAM" -> "DCA+"; "MM" -> "market maker"; "REBAL" -> "rebalancing"; else -> "DCA" }
                 val detalle = when (b.tipo) {
-                    "GRID" -> "The bot sells its ${b.simbolo} at market and returns everything to Spot."
+                    "GRID", "DCAM", "MM" -> "The bot sells its ${b.simbolo} at market and returns everything to Spot."
+                    "FGRID" -> "Open grid positions are closed at market and the margin goes back to Futures."
+                    "REBAL" -> "Sells the whole basket at market and returns everything to Spot."
                     "IA" -> "No more AI trades. An open bot position is closed at market."
                     else -> "No more periodic buys. Coins already bought stay in Spot." }
                 confirmar("Stop $nombre bot", detalle, "Stop") {
                     sim.pararBot(b.id, precioDe(b.clave) ?: p ?: 0.0); notificar(); guardar(); refrescar()
-                    aviso(when (b.tipo) { "GRID" -> "Grid stopped, funds back in Spot"; "IA" -> "AI bot stopped"; else -> "DCA bot stopped" })
+                    aviso(when (b.tipo) { "GRID", "DCAM", "MM", "REBAL" -> "Bot stopped, funds back in Spot"; "FGRID" -> "Futures grid stopped, margin back in Futures"; "IA" -> "AI bot stopped"; else -> "DCA bot stopped" })
                 }
             })
         })
@@ -518,7 +552,7 @@ class PanelTrading(private val act: MainActivity, private val activo: () -> Merc
         val a = activo()
         val caja = cajaDialogo()
         caja.addView(texto(AppTheme.SP_MICRO, DexTema.TXT2).apply {
-            text = "Test bots trade ${a.simbolo} with real prices: DCA and Grid on Spot, AI on Futures. They keep running in the background about every 15 minutes."
+            text = "Test bots trade with real prices and test VUSD. They keep running in the background about every 15 minutes."
             setPadding(0, 0, 0, dp(10))
         })
         var tipo = 0
@@ -526,11 +560,23 @@ class PanelTrading(private val act: MainActivity, private val activo: () -> Merc
         val pGrid = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
         val pIA = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
         val tvSaldo = texto(AppTheme.SP_MICRO, DexTema.TXT2).apply { text = "Available in Spot: ${fmtSim(sim.spot)} VUSD"; setPadding(0, dp(8), 0, 0) }
-        caja.addView(DexTema.pestanas(act, listOf("DCA" to null, "Grid" to null, "AI" to null), 0) { k -> tipo = k
-            pDca.visibility = if (k == 0) View.VISIBLE else View.GONE; pGrid.visibility = if (k == 1) View.VISIBLE else View.GONE
-            pIA.visibility = if (k == 2) View.VISIBLE else View.GONE
-            tvSaldo.text = if (k == 2) "Available in Futures: ${fmtSim(sim.fut)} VUSD" else "Available in Spot: ${fmtSim(sim.spot)} VUSD" }
-            .apply { layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(10) } })
+        val pFg = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
+        val pDm = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
+        val pMm = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
+        val pRb = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
+        val paneles = listOf(pDca, pGrid, pIA, pFg, pDm, pMm, pRb)
+        val tipos = listOf("DCA · periodic buys (Spot)", "Grid · buy low, sell high (Spot)", "AI / strategy · Futures",
+            "Futures grid · leveraged grid", "DCA+ · averaging with safety orders (Spot)", "Market maker · Avellaneda-Stoikov (Spot)",
+            "Rebalancing · portfolio weights (Spot)")
+        val btnTipo = botonPeq("Bot: ${tipos[0]} ▾", DexTema.TXT) { }.apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(10) } }
+        btnTipo.setOnClickListener { val pm = androidx.appcompat.widget.PopupMenu(act, btnTipo)
+            tipos.forEachIndexed { k, t -> pm.menu.add(0, k, k, t) }
+            pm.setOnMenuItemClickListener { tipo = it.itemId; btnTipo.text = "Bot: ${tipos[tipo]} ▾"
+                paneles.forEachIndexed { k, v -> v.visibility = if (k == tipo) View.VISIBLE else View.GONE }
+                tvSaldo.text = if (tipo == 2 || tipo == 3) "Available in Futures: ${fmtSim(sim.fut)} VUSD" else "Available in Spot: ${fmtSim(sim.spot)} VUSD"; true }
+            pm.show() }
+        caja.addView(btnTipo)
         // DCA
         val etDca = numero("VUSD per buy")
         var cada = 86_400L
@@ -574,11 +620,74 @@ class PanelTrading(private val act: MainActivity, private val activo: () -> Merc
         pIA.addView(tvEstIA, 1)
         pIA.addView(tvModoIA); modoIA()
         pIA.addView(etMarIA); pIA.addView(etApIA); pIA.addView(etUmIA)
-        caja.addView(pDca); caja.addView(pGrid); caja.addView(pIA)
+        // Grid de futuros
+        val etFLo = numero("Lower price", px * 0.95); val etFHi = numero("Upper price", px * 1.05)
+        val etFN = numero("Grids (2–100)").apply { inputType = InputType.TYPE_CLASS_NUMBER; setText("20") }
+        val etFM = numero("Margin (VUSD)"); val etFX = numero("Leverage (1–20)").apply { inputType = InputType.TYPE_CLASS_NUMBER; setText("5") }
+        var ladoF = 1
+        pFg.addView(texto(AppTheme.SP_MICRO, DexTema.TXT2).apply { text = "Leveraged grid on ${a.simbolo} futures. Long: buys dips and sells each step up. Short: the mirror. Neutral: longs below the start price, shorts above. Maker fee 0.02% per fill. If losses eat the margin, the whole grid is liquidated." })
+        pFg.addView(DexTema.pestanas(act, listOf("Long" to null, "Short" to null, "Neutral" to null), 0) { k -> ladoF = listOf(1, -1, 0)[k] })
+        listOf(etFLo, etFHi, etFN, etFM, etFX).forEach { pFg.addView(it) }
+        // DCA con promedio
+        val etDB = numero("Base order (VUSD)"); val etDS = numero("Safety order (VUSD)")
+        val etDN = numero("Max safety orders (0–25)").apply { inputType = InputType.TYPE_CLASS_NUMBER; setText("5") }
+        val etDD = numero("Price deviation to the first safety (%)", 1.5); val etDV = numero("Safety volume scale (1–3)", 1.5)
+        val etDP = numero("Safety step scale (1–3)", 1.2); val etDT = numero("Take profit over average price (%)", 1.5)
+        val tvDm = texto(AppTheme.SP_MICRO, DexTema.TXT2).apply { setPadding(0, dp(4), 0, 0) }
+        fun infoDm() {
+            val n = etDN.text.toString().toIntOrNull() ?: 0; val so = etDS.num(); val v = etDV.num().coerceAtLeast(1.0); val st = etDP.num().coerceAtLeast(1.0)
+            val tot = etDB.num() + (0 until n).sumOf { so * Math.pow(v, it.toDouble()) }
+            val caida = etDD.num() * (0 until n).sumOf { Math.pow(st, it.toDouble()) }
+            tvDm.text = "Reserves ${fmtSim(tot)} VUSD · last safety order at −%.1f%% · sells everything at +%.1f%% over the average, then starts again.".format(caida, etDT.num())
+        }
+        pDm.addView(texto(AppTheme.SP_MICRO, DexTema.TXT2).apply { text = "Buys ${a.simbolo} now and adds bigger orders as the price falls, lowering the average; sells the whole bag at the take-profit. Martingale-style: in a long fall it can stay stuck with all orders filled." })
+        listOf(etDB, etDS, etDN, etDD, etDV, etDP, etDT).forEach { pDm.addView(it) }; pDm.addView(tvDm)
+        alCambiar(etDB, etDS, etDN, etDD, etDV, etDP, etDT) { infoDm() }; infoDm()
+        // Market making
+        val etMI = numero("Investment (VUSD, half goes to ${a.simbolo})"); val etMO = numero("Order size (VUSD)")
+        val etMG = numero("Risk aversion γ (0.01–10)", 0.5); val etMK = numero("Order book depth κ (10–100000)", 1000.0)
+        var horMM = 3600L
+        pMm.addView(texto(AppTheme.SP_MICRO, DexTema.TXT2).apply { text = "Quotes a bid and an ask around a reservation price (Avellaneda & Stoikov, 2008): the more ${a.simbolo} it holds, the lower it quotes to sell it; wider spread with more volatility. Earns the spread with maker fees (0.02%); loses when the price trends." })
+        listOf(etMI, etMO, etMG, etMK).forEach { pMm.addView(it) }
+        pMm.addView(DexTema.pestanas(act, listOf("1h" to null, "4h" to null, "1d" to null), 0) { k -> horMM = longArrayOf(3600, 14_400, 86_400)[k] })
+        pMm.addView(texto(AppTheme.SP_MICRO, DexTema.TXT2).apply { text = "Horizon: inventory risk counts more at the start of each cycle. γ higher = more careful; κ higher = tighter spread (κ 1000 ≈ 0.2%)." })
+        // Rebalanceo
+        val etRA = DexTema.campo(act, "Assets and weights, e.g. BTC 50, ETH 30", false).apply { setText("${a.simbolo} 50, ETH 30") }
+        val etRI = numero("Investment (VUSD)"); val etRU = numero("Rebalance when a weight drifts by (%)", 5.0)
+        var cadaRb = 0L
+        pRb.addView(texto(AppTheme.SP_MICRO, DexTema.TXT2).apply { text = "Keeps a basket at target weights; whatever is left to 100% stays in VUSD. Sells what went up and buys what went down when a weight drifts past the threshold (and on schedule if you pick one). Crypto symbols on Binance." })
+        listOf(etRA, etRI, etRU).forEach { pRb.addView(it) }
+        pRb.addView(DexTema.pestanas(act, listOf("Drift only" to null, "+ daily" to null, "+ weekly" to null), 0) { k -> cadaRb = longArrayOf(0, 86_400, 604_800)[k] })
+        paneles.drop(3).forEach { caja.addView(it) }
+        caja.addView(pDca, 0 + caja.indexOfChild(btnTipo) + 1); caja.addView(pGrid, caja.indexOfChild(pDca) + 1); caja.addView(pIA, caja.indexOfChild(pGrid) + 1)
         caja.addView(tvSaldo)
         DexTema.dialogo(act).setTitle("New bot · ${a.simbolo}").setView(ScrollView(act).apply { addView(caja) })
             .setPositiveButton("Start") { _, _ ->
-                val err = if (tipo == 0) sim.crearDca(a.clave, a.aJson(), a.simbolo, etDca.num(), cada)
+                if (tipo == 6) {                                    // rebalanceo: carga los precios que falten y crea
+                    val pares = etRA.text.toString().split(",").mapNotNull { x -> val p = x.trim().split(Regex("\\s+"))
+                        if (p.size != 2) null else p[1].replace("%", "").toDoubleOrNull()?.let { w -> p[0].uppercase() to w / 100 } }
+                    if (pares.isEmpty()) { aviso("Write assets and weights, e.g. BTC 50, ETH 30"); return@setPositiveButton }
+                    val activos = pares.map { (sym, w) -> Mercado.Activo(Mercado.Tipo.CRYPTO, sym, sym) to w }
+                    val inv = etRI.num(); val umb = etRU.num()
+                    aviso("Loading prices…")
+                    Thread {
+                        val px2 = activos.associate { (x, _) -> x.clave to (sim.precios[x.clave]?.takeIf { it > 0 } ?: try { Mercado.velas(x, "1m", 2).lastOrNull()?.c?.toDouble() } catch (e: Throwable) { null }) }
+                        act.runOnUiThread {
+                            val falta = activos.filter { (x, _) -> (px2[x.clave] ?: 0.0) <= 0 }.map { it.first.simbolo }
+                            if (falta.isNotEmpty()) { aviso("No price for ${falta.joinToString()}"); return@runOnUiThread }
+                            px2.forEach { (k, v) -> if (v != null) sim.precios[k] = v }
+                            val err = sim.crearRebal(activos.map { (x, w) -> Simulador.Cesto(x.clave, x.aJson(), x.simbolo, w) }, inv, umb, cadaRb)
+                            if (err != null) aviso(err) else { notificar(); guardar(); refrescar(); aviso("Rebalancing bot started") }
+                        }
+                    }.start()
+                    return@setPositiveButton
+                }
+                val err = if (tipo == 3) sim.crearFGrid(a.clave, a.aJson(), a.simbolo, etFLo.num(), etFHi.num(), etFN.text.toString().toIntOrNull() ?: 0,
+                        etFM.num(), etFX.text.toString().toIntOrNull() ?: 0, ladoF, px)
+                    else if (tipo == 4) sim.crearDcaM(a.clave, a.aJson(), a.simbolo, etDB.num(), etDS.num(), etDN.text.toString().toIntOrNull() ?: -1,
+                        etDD.num(), etDV.num(), etDP.num(), etDT.num(), px)
+                    else if (tipo == 5) sim.crearMM(a.clave, a.aJson(), a.simbolo, etMI.num(), etMO.num(), etMG.num(), etMK.num(), horMM, px)
+                    else if (tipo == 0) sim.crearDca(a.clave, a.aJson(), a.simbolo, etDca.num(), cada)
                     else if (tipo == 2) sim.crearBotIA(a.clave, a.aJson(), a.simbolo, ivIA, etMarIA.num(),
                         etApIA.text.toString().toIntOrNull() ?: 0, if (estIA.isEmpty()) etUmIA.text.toString().toIntOrNull() ?: 0 else 60, modo = estIA)
                     else sim.crearGrid(a.clave, a.aJson(), a.simbolo, etLo.num(), etHi.num(), etN.text.toString().toIntOrNull() ?: 0, etInv.num(), px)
@@ -902,7 +1011,7 @@ class PanelTrading(private val act: MainActivity, private val activo: () -> Merc
             }
             lineas.add(GraficoTA.LineaPrecio(px.toFloat(), DexTema.ACCENT, t))
         }
-        if (vTrig) for (b in sim.bots.filter { it.clave == a.clave && it.tipo == "GRID" }) {
+        if (vTrig) for (b in sim.bots.filter { it.clave == a.clave && (it.tipo == "GRID" || it.tipo == "FGRID") }) {
             lineas.add(GraficoTA.LineaPrecio(b.hi.toFloat(), DexTema.TXT2, "Grid high"))
             lineas.add(GraficoTA.LineaPrecio(b.lo.toFloat(), DexTema.TXT2, "Grid low"))
         }
@@ -1012,7 +1121,7 @@ class PanelTrading(private val act: MainActivity, private val activo: () -> Merc
     }
 
     private fun listaBots() {
-        if (sim.bots.isEmpty()) { vacio("No bots running", "DCA and Grid trade the open pair on Spot; the AI bot trades it on Futures with test VUSD", "Create bot") { dialogoBots() }; return }
+        if (sim.bots.isEmpty()) { vacio("No bots running", "DCA, grids, DCA+, market maker and rebalancing on Spot; AI, strategy and futures grid on Futures, all with test VUSD", "Create bot") { dialogoBots() }; return }
         contPos.addView(LinearLayout(act).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END; setPadding(0, 0, 0, dp(8))
             addView(botonPeq("+ New bot", DexTema.TXT) { dialogoBots() }) })
         for (b in sim.bots) contPos.addView(tarjetaBot(b))

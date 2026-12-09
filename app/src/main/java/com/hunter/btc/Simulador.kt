@@ -94,10 +94,19 @@ class Simulador {
               /** Bot IA: temporalidad, confianza mínima (%), apalancamiento máximo, posición abierta y última vela decidida. */
               val iv: String = "", val umbral: Int = 0, val apalMax: Int = 0, var posId: Long = 0, var ultVela: Long = 0,
               var ganadas: Int = 0,
-              /** Bot de estrategia: nombre de [Backtest.Estrategia] ("" = motor IA). */ val modo: String = "") {
+              /** Bot de estrategia: nombre de [Backtest.Estrategia] ("" = motor IA). */ val modo: String = "",
+              /** Bots nuevos: parámetros, estado y cesta (rebalanceo: JSON [{c,a,s,w}]). */
+              val par: DoubleArray = DoubleArray(0), val est: DoubleArray = DoubleArray(0), val cesta: String = "") {
         fun nivel(i: Int) = lo + (hi - lo) * i / n
         fun valor(precio: Double) = caja + base * precio
+        /** Grid de futuros: caja + PnL abierto de cada celda (entrada en [est], cantidad con signo en [qtyCelda]). */
+        fun valorFGrid(precio: Double): Double { var v = caja; for (i in 0 until n) if (conBase[i]) v += qtyCelda[i] * (precio - est[i]); return v }
+        /** Rebalanceo: activos de la cesta (clave, activo JSON, símbolo, peso). */
+        fun activosCesta(): List<Cesto> = try { val a = JSONArray(cesta)
+            (0 until a.length()).map { val o = a.getJSONObject(it); Cesto(o.getString("c"), o.optString("a"), o.getString("s"), o.getDouble("w")) }
+        } catch (e: Exception) { emptyList() }
     }
+    class Cesto(val clave: String, val activo: String, val simbolo: String, val peso: Double)
 
     /** VUSD libres en cada cuenta. */
     var spot = BIENVENIDA; private set
@@ -163,7 +172,15 @@ class Simulador {
     fun precio(clave: String) = precios[clave] ?: 0.0
     fun pnlNoRealizado() = posiciones.sumOf { p -> precios[p.clave]?.let { p.pnl(it) } ?: 0.0 }
     fun valorSpot() = tenencias.sumOf { it.qty * (precios[it.clave] ?: (it.coste / it.qty.coerceAtLeast(1e-18))) }
-    fun valorBots() = bots.filter { it.tipo == "GRID" }.sumOf { it.valor(precios[it.clave] ?: 0.0) }
+    fun valorBots() = bots.sumOf { b ->
+        val p = precios[b.clave] ?: 0.0
+        when (b.tipo) {
+            "GRID", "DCAM", "MM" -> b.valor(p)
+            "FGRID" -> b.valorFGrid(p).coerceAtLeast(0.0)
+            "REBAL" -> b.caja + b.activosCesta().withIndex().sumOf { (k, c) -> b.est[k] * (precios[c.clave] ?: 0.0) }
+            else -> 0.0
+        }
+    }
     /** Patrimonio: saldos + reservado en órdenes + márgenes + PnL abierto + spot + Earn + bots. */
     fun patrimonio() = spot + fut + earn + ordenes.sumOf { o ->
         if (o.mercado == Mercado.SPOT && !o.compra) o.reservado * (precios[o.clave] ?: o.precio) else o.reservado } +
@@ -666,10 +683,238 @@ class Simulador {
         val b = bots.firstOrNull { it.id == id } ?: return
         bots.remove(b)
         if (b.tipo == "IA") { if (b.posId != 0L && precio > 0) cerrarFuturo(b.posId, precio, "AI bot stopped", t); return }
+        if (b.tipo in listOf("FGRID", "DCAM", "MM", "REBAL")) { liquidarBotNuevo(b, precio, t); return }
         if (b.tipo == "GRID") {
             val venta = b.base * precio * (1 - COM_SPOT); val total = b.caja + venta
             spot += total
             historial.add(Operacion(t, Mercado.SPOT, b.simbolo, "Grid bot stopped", b.inversion, total, b.base, total - b.inversion, b.base * precio * COM_SPOT, "Grid bot"))
+        }
+    }
+
+    // ── Bots nuevos: grid de futuros, DCA con promedio, market making y rebalanceo ──
+
+    /** Grid de futuros con [apal]x en [lo, hi] con [n] celdas: [lado] +1 largo, −1 corto, 0 neutral. Margen desde Futuros. */
+    fun crearFGrid(clave: String, activo: String, simbolo: String, lo: Double, hi: Double, n: Int, margen: Double, apal: Int, lado: Int,
+                   precio: Double, t: Long = ahora()): String? {
+        if (lo <= 0 || hi <= lo) return "The upper price must be above the lower price"
+        if (n !in 2..100) return "Grids must be 2–100"
+        if (apal !in 1..20) return "Leverage must be 1–20x"
+        if (precio <= 0) return "Price not loaded yet"
+        if (margen * apal / n < MIN_ORDEN) return "At least ${fmtSim(MIN_ORDEN)} $MONEDA notional per grid"
+        if (margen > fut + 1e-9) return "Not enough $MONEDA in Futures"
+        if ((hi - lo) / n / lo <= COM_MAKER * 2) return "Grid too dense: each step must be wider than the fees"
+        motivoBloqueo(t)?.let { return it }
+        fut -= margen
+        val b = Bot(nuevoId(), "FGRID", clave, activo, simbolo, t, lo = lo, hi = hi, n = n, inversion = margen, caja = margen, apalMax = apal,
+            conBase = BooleanArray(n), qtyCelda = DoubleArray(n), par = doubleArrayOf(lado.coerceIn(-1, 1).toDouble(), precio), est = DoubleArray(n))
+        val noc = margen * apal / n
+        val ld = lado.coerceIn(-1, 1)
+        for (i in 0 until n) {
+            if (ld == 0) break                                                     // neutral: sin posiciones al empezar
+            val lado0 = ladoCelda(b, i)
+            // como el grid de spot: las celdas que ya están "del otro lado" del precio se abren al empezar
+            val abrir = (ld == 1 && precio < b.nivel(i + 1)) || (ld == -1 && precio > b.nivel(i))
+            if (abrir) { val q = noc / precio * lado0; b.conBase[i] = true; b.qtyCelda[i] = q; b.est[i] = precio; b.caja -= Math.abs(q) * precio * COM_MAKER; b.operaciones++ }
+        }
+        bots.add(b); precios[clave] = precio
+        return null
+    }
+    /** Lado de una celda: el del grid, o en neutral largo bajo el precio inicial y corto por encima. */
+    private fun ladoCelda(b: Bot, i: Int): Int = when (b.par[0].toInt()) { 1 -> 1; -1 -> -1; else -> if (b.nivel(i + 1) <= b.par[1] || b.nivel(i) < b.par[1]) 1 else -1 }
+
+    /** DCA con promedio: compra [base] y hasta [maxSeg] órdenes de seguridad (cada una ×[escVol]) cada [desvPct] % (×[escPaso]); vende todo a +[tpPct] % del precio medio. */
+    fun crearDcaM(clave: String, activo: String, simbolo: String, base: Double, seguridad: Double, maxSeg: Int, desvPct: Double,
+                  escVol: Double, escPaso: Double, tpPct: Double, precio: Double, t: Long = ahora()): String? {
+        if (base < MIN_ORDEN || seguridad < MIN_ORDEN) return "Orders must be at least ${fmtSim(MIN_ORDEN)} $MONEDA"
+        if (maxSeg !in 0..25) return "Safety orders must be 0–25"
+        if (desvPct !in 0.1..50.0 || tpPct !in 0.1..100.0) return "Check the deviation and take-profit %"
+        if (escVol !in 1.0..3.0 || escPaso !in 1.0..3.0) return "Scales must be 1–3"
+        if (precio <= 0) return "Price not loaded yet"
+        val presupuesto = base + (0 until maxSeg).sumOf { seguridad * Math.pow(escVol, it.toDouble()) }
+        // el precio de la última orden de seguridad no puede ser ≤ 0
+        val caidaMax = desvPct * (0 until maxSeg).sumOf { Math.pow(escPaso, it.toDouble()) }
+        if (caidaMax >= 95) return "Safety orders would go below zero: lower the deviation or the step scale"
+        if (presupuesto > spot + 1e-9) return "Needs ${fmtSim(presupuesto)} $MONEDA in Spot (base + all safety orders)"
+        spot -= presupuesto
+        val b = Bot(nuevoId(), "DCAM", clave, activo, simbolo, t, importe = base, n = maxSeg, inversion = presupuesto, caja = presupuesto,
+            par = doubleArrayOf(seguridad, desvPct, escVol, escPaso, tpPct), est = doubleArrayOf(precio))
+        dcamComprar(b, base, precio, t, "Base order")
+        bots.add(b); precios[clave] = precio
+        return null
+    }
+    private fun dcamComprar(b: Bot, importe: Double, precio: Double, t: Long, motivo: String) {
+        val imp = minOf(importe, b.caja); if (imp <= 0) return
+        val q = imp / precio * (1 - COM_SPOT); b.caja -= imp; b.base += q; b.gastado += imp
+        historial.add(Operacion(t, Mercado.SPOT, b.simbolo, "Buy", precio, 0.0, q, 0.0, imp * COM_SPOT, "DCA+ $motivo"))
+    }
+    /** Precio de la orden de seguridad número [k] (1…) desde el precio de inicio del ciclo. */
+    fun dcamPrecioSeg(b: Bot, k: Int): Double = b.est[0] * (1 - b.par[1] / 100 * (0 until k).sumOf { Math.pow(b.par[3], it.toDouble()) })
+    fun dcamObjetivo(b: Bot): Double = if (b.base > 0) b.gastado / b.base * (1 + b.par[4] / 100) else 0.0
+
+    /** Market making Avellaneda-Stoikov en Spot con [inversion] VUSD: órdenes de [orden] VUSD, aversión al riesgo [gamma], profundidad [kappa]. */
+    fun crearMM(clave: String, activo: String, simbolo: String, inversion: Double, orden: Double, gamma: Double, kappa: Double,
+                horizonteSeg: Long, precio: Double, t: Long = ahora()): String? {
+        if (orden < MIN_ORDEN) return "Orders must be at least ${fmtSim(MIN_ORDEN)} $MONEDA"
+        if (inversion < orden * 2) return "Investment must be at least two orders"
+        if (gamma !in 0.01..10.0 || kappa !in 10.0..100_000.0) return "Check gamma (0.01–10) and kappa (10–100000)"
+        if (horizonteSeg !in 300L..604_800L) return "Horizon must be 5 min – 7 days"
+        if (precio <= 0) return "Price not loaded yet"
+        if (inversion > spot + 1e-9) return "Not enough $MONEDA in Spot"
+        spot -= inversion
+        // empieza con la mitad en el activo (inventario objetivo 50 %)
+        val b = Bot(nuevoId(), "MM", clave, activo, simbolo, t, importe = orden, cadaSeg = horizonteSeg, inversion = inversion, caja = inversion,
+            par = doubleArrayOf(gamma, kappa), est = doubleArrayOf(1e-8, precio, 0.0, 0.0, t.toDouble(), t.toDouble()))
+        val mitad = inversion / 2; b.caja -= mitad; b.base = mitad / precio * (1 - COM_SPOT)
+        bots.add(b); precios[clave] = precio
+        mmCotizar(b, precio, t)
+        return null
+    }
+    /** Precio de reserva y horquilla de Avellaneda-Stoikov en términos relativos (σ² por segundo, τ en segundos que quedan). */
+    fun mmCotizar(b: Bot, s: Double, t: Long) {
+        val gamma = b.par[0]; val kappa = b.par[1]; val var1 = b.est[0]
+        if (t >= b.est[4] + b.cadaSeg) b.est[4] = t.toDouble()                      // nuevo ciclo
+        val tau = (b.est[4] + b.cadaSeg - t).coerceAtLeast(1.0)
+        val valor = b.caja + b.base * s
+        val q = (b.base * s - valor / 2) / b.importe                                 // inventario en órdenes sobre el objetivo 50 %
+        val reserva = s * (1 - q * gamma * var1 * tau)
+        val medio = s * (gamma * var1 * tau + (2 / gamma) * Math.log(1 + gamma / kappa)) / 2
+        b.est[2] = minOf(reserva - medio, s * (1 - 1e-4))
+        b.est[3] = maxOf(reserva + medio, s * (1 + 1e-4))
+    }
+
+    /** Rebalanceo: [cesta] (clave, activo, símbolo, peso 0–1; el resto queda en VUSD) con [inversion] VUSD de Spot. */
+    fun crearRebal(cesta: List<Cesto>, inversion: Double, umbralPct: Double, cadaSeg: Long, t: Long = ahora()): String? {
+        if (cesta.size !in 1..8) return "Choose 1–8 assets"
+        if (cesta.any { it.peso <= 0 } || cesta.sumOf { it.peso } > 1.0 + 1e-9) return "Weights must be positive and add up to 100% or less"
+        if (cesta.any { (precios[it.clave] ?: 0.0) <= 0 }) return "Prices not loaded yet"
+        if (umbralPct !in 0.5..50.0) return "Deviation threshold must be 0.5–50%"
+        if (inversion < MIN_ORDEN * cesta.size) return "Investment too small"
+        if (inversion > spot + 1e-9) return "Not enough $MONEDA in Spot"
+        spot -= inversion
+        val js = JSONArray().apply { cesta.forEach { put(JSONObject().put("c", it.clave).put("a", it.activo).put("s", it.simbolo).put("w", it.peso)) } }.toString()
+        val b = Bot(nuevoId(), "REBAL", "REBAL#" + (sigId), "", cesta.joinToString("/") { it.simbolo }, t, cadaSeg = cadaSeg, proximo = if (cadaSeg > 0) t + cadaSeg else 0,
+            inversion = inversion, caja = inversion, par = doubleArrayOf(umbralPct), est = DoubleArray(cesta.size), cesta = js)
+        bots.add(b)
+        rebalancear(b, t, "Initial allocation")
+        return null
+    }
+    /** Desviación máxima (puntos %) de la cesta respecto a sus pesos. */
+    fun rebalDesvio(b: Bot): Double {
+        val c = b.activosCesta(); val total = b.caja + c.withIndex().sumOf { (k, x) -> b.est[k] * (precios[x.clave] ?: 0.0) }
+        if (total <= 0) return 0.0
+        return c.withIndex().maxOfOrNull { (k, x) -> Math.abs(b.est[k] * (precios[x.clave] ?: 0.0) / total - x.peso) * 100 } ?: 0.0
+    }
+    private fun rebalancear(b: Bot, t: Long, motivo: String) {
+        val c = b.activosCesta(); val total = b.caja + c.withIndex().sumOf { (k, x) -> b.est[k] * (precios[x.clave] ?: 0.0) }
+        var com = 0.0; var hecho = false
+        // primero las ventas (liberan VUSD), luego las compras
+        for (venta in listOf(true, false)) for ((k, x) in c.withIndex()) {
+            val p = precios[x.clave] ?: continue
+            val dif = x.peso * total - b.est[k] * p
+            if (Math.abs(dif) < MIN_ORDEN || (dif < 0) != venta) continue
+            if (venta) { val q = minOf(-dif / p, b.est[k]); b.est[k] -= q; b.caja += q * p * (1 - COM_SPOT); com += q * p * COM_SPOT }
+            else { val imp = minOf(dif, b.caja); if (imp < MIN_ORDEN) continue; b.est[k] += imp / p * (1 - COM_SPOT); b.caja -= imp; com += imp * COM_SPOT }
+            hecho = true
+        }
+        if (hecho) { b.operaciones++
+            historial.add(Operacion(t, Mercado.SPOT, b.simbolo, "Rebalance", total, 0.0, 0.0, 0.0, com, motivo)) }
+    }
+
+    private fun procesarBotsNuevos(clave: String, lo: Double, hi: Double, ultimo: Double, t: Long, inicio: Long): Boolean {
+        var cambio = false
+        for (b in bots.filter { it.creado <= inicio && (it.clave == clave || (it.tipo == "REBAL" && it.activosCesta().any { c -> c.clave == clave })) }.toList()) {
+            if (b !in bots) continue
+            when (b.tipo) {
+                "FGRID" -> {
+                    // liquidación: el peor precio de la vela deja el valor en 0
+                    val peor = minOf(b.valorFGrid(lo), b.valorFGrid(hi))
+                    if (peor <= b.inversion * MANT) {
+                        bots.remove(b)
+                        historial.add(Operacion(t, Mercado.FUT, b.simbolo, "Futures grid", b.inversion, 0.0, 0.0, -b.inversion, 0.0, "Liquidated"))
+                        eventos.add("FUTURES GRID ${b.simbolo} LIQUIDATED: margin lost"); cambio = true; continue
+                    }
+                    for (i in 0 until b.n) {
+                        val lado = ladoCelda(b, i); val noc = b.inversion * b.apalMax / b.n
+                        if (lado == 1) {
+                            if (!b.conBase[i] && lo <= b.nivel(i)) { val px = b.nivel(i); val q = noc / px
+                                b.conBase[i] = true; b.qtyCelda[i] = q; b.est[i] = px; b.caja -= q * px * COM_MAKER; b.operaciones++; cambio = true }
+                            else if (b.conBase[i] && hi >= b.nivel(i + 1)) { val px = b.nivel(i + 1); val q = b.qtyCelda[i]
+                                val pnl = q * (px - b.est[i]) - q * px * COM_MAKER
+                                b.caja += pnl; b.beneficio += pnl; b.conBase[i] = false; b.qtyCelda[i] = 0.0; b.operaciones++; cambio = true
+                                historial.add(Operacion(t, Mercado.FUT, b.simbolo, "Grid long ${b.apalMax}x", b.est[i], px, q, pnl, q * px * COM_MAKER, "Futures grid")) }
+                        } else {
+                            if (!b.conBase[i] && hi >= b.nivel(i + 1)) { val px = b.nivel(i + 1); val q = noc / px
+                                b.conBase[i] = true; b.qtyCelda[i] = -q; b.est[i] = px; b.caja -= q * px * COM_MAKER; b.operaciones++; cambio = true }
+                            else if (b.conBase[i] && lo <= b.nivel(i)) { val px = b.nivel(i); val q = -b.qtyCelda[i]
+                                val pnl = q * (b.est[i] - px) - q * px * COM_MAKER
+                                b.caja += pnl; b.beneficio += pnl; b.conBase[i] = false; b.qtyCelda[i] = 0.0; b.operaciones++; cambio = true
+                                historial.add(Operacion(t, Mercado.FUT, b.simbolo, "Grid short ${b.apalMax}x", b.est[i], px, q, pnl, q * px * COM_MAKER, "Futures grid")) }
+                        }
+                    }
+                }
+                "DCAM" -> {
+                    val obj = dcamObjetivo(b)
+                    if (b.base > 0 && hi >= obj) {
+                        val ingreso = b.base * obj * (1 - COM_SPOT); val ben = ingreso - b.gastado
+                        historial.add(Operacion(t, Mercado.SPOT, b.simbolo, "Sell", b.gastado / b.base, obj, b.base, ben, b.base * obj * COM_SPOT, "DCA+ take-profit"))
+                        b.caja += ingreso; b.beneficio += ben; b.operaciones++; b.base = 0.0; b.gastado = 0.0; b.compras = 0
+                        eventos.add("DCA+ bot ${b.simbolo}: cycle closed at ${fmtSim(obj)} (${signoSim(ben)} $MONEDA)")
+                        // nuevo ciclo desde el precio de venta
+                        b.est[0] = obj; dcamComprar(b, b.importe, obj, t, "Base order"); cambio = true
+                    } else {
+                        while (b.compras < b.n) {
+                            val px = dcamPrecioSeg(b, b.compras + 1); if (lo > px) break
+                            dcamComprar(b, b.par[0] * Math.pow(b.par[2], b.compras.toDouble()), px, t, "Safety order ${b.compras + 1}")
+                            b.compras++; cambio = true
+                        }
+                    }
+                }
+                "MM" -> {
+                    val bid = b.est[2]; val ask = b.est[3]
+                    if (bid > 0 && lo <= bid && b.caja >= b.importe) {
+                        val q = b.importe / bid; b.caja -= b.importe + b.importe * COM_MAKER; b.base += q; b.operaciones++; cambio = true }
+                    if (ask > 0 && hi >= ask && b.base > 1e-12) {
+                        val q = minOf(b.importe / ask, b.base); b.caja += q * ask * (1 - COM_MAKER); b.base -= q; b.operaciones++; cambio = true }
+                    // volatilidad: media exponencial de r²/dt
+                    val dt = (t - b.est[5]).coerceAtLeast(1.0); val ant = b.est[1]
+                    if (ant > 0 && ultimo > 0) { val r = Math.log(ultimo / ant); b.est[0] = 0.9 * b.est[0] + 0.1 * (r * r / dt) }
+                    b.est[1] = ultimo; b.est[5] = t.toDouble()
+                    mmCotizar(b, ultimo, t)
+                    b.beneficio = b.valor(ultimo) - b.inversion
+                }
+                "REBAL" -> {
+                    if ((b.cadaSeg > 0 && t >= b.proximo) || rebalDesvio(b) >= b.par[0]) {
+                        if (b.activosCesta().all { (precios[it.clave] ?: 0.0) > 0 }) {
+                            rebalancear(b, t, if (b.cadaSeg > 0 && t >= b.proximo) "Scheduled" else "Deviation")
+                            if (b.cadaSeg > 0) b.proximo = t - (t - b.proximo) % b.cadaSeg + b.cadaSeg
+                            cambio = true
+                        }
+                    }
+                }
+            }
+        }
+        return cambio
+    }
+
+    /** Para un bot nuevo: cierra lo que tenga a [precio] y devuelve el dinero a su cuenta. */
+    private fun liquidarBotNuevo(b: Bot, precio: Double, t: Long) {
+        when (b.tipo) {
+            "FGRID" -> {
+                var v = b.caja
+                for (i in 0 until b.n) if (b.conBase[i]) { val q = b.qtyCelda[i]; v += q * (precio - b.est[i]) - Math.abs(q) * precio * COM_TAKER }
+                v = v.coerceAtLeast(0.0); fut += v
+                historial.add(Operacion(t, Mercado.FUT, b.simbolo, "Futures grid stopped", b.inversion, v, 0.0, v - b.inversion, 0.0, "Futures grid"))
+            }
+            "DCAM", "MM" -> {
+                val venta = b.base * precio * (1 - COM_SPOT); val total = b.caja + venta; spot += total
+                historial.add(Operacion(t, Mercado.SPOT, b.simbolo, if (b.tipo == "MM") "Market maker stopped" else "DCA+ stopped", b.inversion, total, b.base, total - b.inversion, b.base * precio * COM_SPOT, if (b.tipo == "MM") "Market maker" else "DCA+ bot"))
+            }
+            "REBAL" -> {
+                var total = b.caja
+                for ((k, c) in b.activosCesta().withIndex()) total += b.est[k] * (precios[c.clave] ?: 0.0) * (1 - COM_SPOT)
+                spot += total
+                historial.add(Operacion(t, Mercado.SPOT, b.simbolo, "Rebalancing stopped", b.inversion, total, 0.0, total - b.inversion, 0.0, "Rebalancing bot"))
+            }
         }
     }
 
@@ -689,6 +934,7 @@ class Simulador {
                 }
                 continue
             }
+            if (b.tipo != "DCA" && b.tipo != "GRID") continue            // los bots nuevos van en procesarBotsNuevos
             if (b.tipo == "DCA") {
                 if (t < b.proximo) continue
                 if (spot + 1e-9 >= b.importe) {
@@ -792,6 +1038,7 @@ class Simulador {
             }
         }
         if (procesarBots(clave, lo, hi, ultimo, t, inicio)) cambio = true
+        if (procesarBotsNuevos(clave, lo, hi, ultimo, t, inicio)) cambio = true
         revisado[clave] = maxOf(revisado[clave] ?: 0L, t)
         return cambio
     }
@@ -886,10 +1133,12 @@ class Simulador {
         return null
     }
 
-    fun clavesActivas(): Set<String> = (posiciones.map { it.clave } + ordenes.map { it.clave } + bots.map { it.clave }).toSet()
+    fun clavesActivas(): Set<String> = (posiciones.map { it.clave } + ordenes.map { it.clave } +
+        bots.filter { it.tipo != "REBAL" }.map { it.clave } + bots.filter { it.tipo == "REBAL" }.flatMap { b -> b.activosCesta().map { it.clave } }).toSet()
     /** JSON del Activo guardado para una clave (para pedir sus precios aunque no esté en el gráfico). */
     fun activoDe(clave: String): String? = posiciones.firstOrNull { it.clave == clave }?.activo ?: ordenes.firstOrNull { it.clave == clave }?.activo
         ?: bots.firstOrNull { it.clave == clave }?.activo ?: tenencias.firstOrNull { it.clave == clave }?.activo
+        ?: bots.asSequence().filter { it.tipo == "REBAL" }.flatMap { it.activosCesta().asSequence() }.firstOrNull { it.clave == clave }?.activo
 
     /** Cuenta nueva: borra todo y vuelve a dar el depósito de bienvenida en Spot y Futuros. */
     fun reiniciar(t: Long = ahora()) {
@@ -937,7 +1186,8 @@ class Simulador {
             .put("gas", b.gastado).put("lo", b.lo).put("hi", b.hi).put("n", b.n).put("inv", b.inversion).put("caja", b.caja).put("base", b.base)
             .put("cb", JSONArray().apply { b.conBase.forEach { put(it) } }).put("qc", JSONArray().apply { b.qtyCelda.forEach { put(it) } })
             .put("ben", b.beneficio).put("ops", b.operaciones).put("iv", b.iv).put("um", b.umbral).put("am", b.apalMax)
-            .put("pid", b.posId).put("uv", b.ultVela).put("gan", b.ganadas).put("md", b.modo)) } })
+            .put("pid", b.posId).put("uv", b.ultVela).put("gan", b.ganadas).put("md", b.modo)
+            .put("par", JSONArray().apply { b.par.forEach { put(it) } }).put("est", JSONArray().apply { b.est.forEach { put(it) } }).put("ces", b.cesta)) } })
         put("his", JSONArray().apply { historial.takeLast(500).forEach { h -> put(JSONObject().put("t", h.t).put("mk", h.mercado.name).put("s", h.simbolo)
             .put("ld", h.lado).put("e", h.entrada).put("x", h.salida).put("q", h.qty).put("p", h.pnl).put("c", h.comision).put("m", h.motivo).put("nt", h.nota).put("du", h.dur).put("ae", h.mae).put("fe", h.mfe)) } })
         put("pre", JSONObject().apply { precios.forEach { (k, v) -> put(k, v) } })
@@ -982,7 +1232,9 @@ class Simulador {
                     b.optDouble("lo", 0.0), b.optDouble("hi", 0.0), b.optInt("n", 0), b.optDouble("inv", 0.0), b.optDouble("caja", 0.0), b.optDouble("base", 0.0),
                     BooleanArray(cb?.length() ?: 0) { cb!!.getBoolean(it) }, DoubleArray(qc?.length() ?: 0) { qc!!.getDouble(it) },
                     b.optDouble("ben", 0.0), b.optInt("ops", 0), b.optString("iv"), b.optInt("um", 0), b.optInt("am", 0),
-                    b.optLong("pid", 0), b.optLong("uv", 0), b.optInt("gan", 0), b.optString("md"))) } }
+                    b.optLong("pid", 0), b.optLong("uv", 0), b.optInt("gan", 0), b.optString("md"),
+                    b.optJSONArray("par").let { x -> DoubleArray(x?.length() ?: 0) { x!!.getDouble(it) } },
+                    b.optJSONArray("est").let { x -> DoubleArray(x?.length() ?: 0) { x!!.getDouble(it) } }, b.optString("ces"))) } }
             o.optJSONArray("his")?.let { a -> for (i in 0 until a.length()) { val h = a.getJSONObject(i)
                 historial.add(Operacion(h.getLong("t"), Mercado.valueOf(h.getString("mk")), h.getString("s"), h.getString("ld"), h.getDouble("e"),
                     h.getDouble("x"), h.getDouble("q"), h.getDouble("p"), h.getDouble("c"), h.getString("m"), h.optString("nt")).apply {
@@ -999,4 +1251,5 @@ class Simulador {
 }
 
 /** Formato de precio para avisos del simulador. */
+internal fun signoSim(x: Double) = (if (x >= 0) "+" else "") + fmtSim(x)
 internal fun fmtSim(x: Double): String = when { x == 0.0 -> "0"; Math.abs(x) >= 1 -> "%,.2f".format(x); else -> "%.6g".format(x) }
