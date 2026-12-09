@@ -35,6 +35,10 @@ class GraficoTA(ctx: Context) : View(ctx) {
         var macd = true; var mF = 12; var mS = 26; var mSig = 9
         var stoch = false; var stK = 14; var stD = 3
         var atr = false; var atrN = 14
+        // superposiciones avanzadas
+        var st = false; var supN = 10; var supK = 3f; var ichi = false; var smc = false
+        var kc = false; var dc = false; var dcN = 20; var vp = false; var piv = false; var fib = false
+        var adx = false; var sqz = false
         var cvd = false; var obv = false; var cci = false; var cciN = 20; var wr = false; var wrN = 14
 
         fun aJson(): String = JSONObject().apply {
@@ -42,7 +46,9 @@ class GraficoTA(ctx: Context) : View(ctx) {
             put("bb", bb); put("bbN", bbN); put("bbK", bbK.toDouble()); put("vwap", vwap); put("vwapB", vwapB); put("sar", sar)
             put("vol", vol); put("rsi", rsi); put("rsiN", rsiN); put("macd", macd); put("mF", mF); put("mS", mS); put("mSig", mSig)
             put("stoch", stoch); put("stK", stK); put("stD", stD); put("atr", atr); put("atrN", atrN)
-            put("obv", obv); put("cvd", cvd); put("cci", cci); put("cciN", cciN); put("wr", wr); put("wrN", wrN)
+            put("obv", obv); put("cvd", cvd);
+            put("st", st); put("supN", supN); put("supK", supK.toDouble()); put("ichi", ichi); put("smc", smc); put("kc", kc); put("dc", dc); put("dcN", dcN)
+            put("vp", vp); put("piv", piv); put("fib", fib); put("adx", adx); put("sqz", sqz); put("cci", cci); put("cciN", cciN); put("wr", wr); put("wrN", wrN)
         }.toString()
 
         fun deJson(s: String?) {
@@ -57,11 +63,14 @@ class GraficoTA(ctx: Context) : View(ctx) {
                 macd = o.optBoolean("macd", macd); mF = o.optInt("mF", mF); mS = o.optInt("mS", mS); mSig = o.optInt("mSig", mSig)
                 stoch = o.optBoolean("stoch", stoch); stK = o.optInt("stK", stK); stD = o.optInt("stD", stD)
                 atr = o.optBoolean("atr", atr); atrN = o.optInt("atrN", atrN)
-                obv = o.optBoolean("obv", obv); cvd = o.optBoolean("cvd", cvd); cci = o.optBoolean("cci", cci); cciN = o.optInt("cciN", cciN)
+                obv = o.optBoolean("obv", obv); cvd = o.optBoolean("cvd", cvd);
+                st = o.optBoolean("st", st); supN = o.optInt("supN", supN); supK = o.optDouble("supK", supK.toDouble()).toFloat()
+                ichi = o.optBoolean("ichi", ichi); smc = o.optBoolean("smc", smc); kc = o.optBoolean("kc", kc); dc = o.optBoolean("dc", dc); dcN = o.optInt("dcN", dcN)
+                vp = o.optBoolean("vp", vp); piv = o.optBoolean("piv", piv); fib = o.optBoolean("fib", fib); adx = o.optBoolean("adx", adx); sqz = o.optBoolean("sqz", sqz); cci = o.optBoolean("cci", cci); cciN = o.optInt("cciN", cciN)
                 wr = o.optBoolean("wr", wr); wrN = o.optInt("wrN", wrN)
             } catch (e: Exception) { }
         }
-        fun paneles(): Int = listOf(vol, rsi, macd, stoch, atr, obv, cvd, cci, wr).count { it }
+        fun paneles(): Int = listOf(vol, rsi, macd, stoch, atr, obv, cvd, adx, sqz, cci, wr).count { it }
     }
     val cfg = Config()
 
@@ -307,6 +316,78 @@ class GraficoTA(ctx: Context) : View(ctx) {
     private val coloresMedia = if (AppTheme.isDark) intArrayOf(0xFFF5A524.toInt(), 0xFF38BDF8.toInt(), 0xFFC084FC.toInt())
         else intArrayOf(0xFFB45309.toInt(), 0xFF0369A1.toInt(), 0xFF7C3AED.toInt())
 
+    /** Supertrend, Ichimoku, canales, SMC, perfil de volumen, pivotes y Fibonacci (dentro del panel de precio). */
+    private fun dibujarAvanzados(c: Canvas, v: List<GraficoPrecio.Vela>, op: FloatArray, hi: FloatArray, lo: FloatArray, cl: FloatArray, vo: FloatArray,
+                                 i0: Int, i1: Int, xf: (Int) -> Float, yP: (Float) -> Float, w: Float, pTop: Float, pBot: Float) {
+        val n = cl.size
+        val azul = if (AppTheme.isDark) 0xFF38BDF8.toInt() else 0xFF0369A1.toInt()
+        val naranja = if (AppTheme.isDark) 0xFFF5A524.toInt() else 0xFFB45309.toInt()
+        val violeta = if (AppTheme.isDark) 0xFFC084FC.toInt() else 0xFF7C3AED.toInt()
+        fun texto(t: String, x: Float, y: Float, col: Int) { pNota.color = col; c.drawText(t, x, y, pNota) }
+        if (cfg.ichi) {
+            val k = IndicadoresExtra.ichimoku(hi, lo, cl)
+            val ancho = ((w - padLpx - padRpx) / cuantas).coerceAtLeast(1f)
+            for (i in i0..i1) { val a = k.spanA[i]; val b = k.spanB[i]; if (a.isNaN() || b.isNaN()) continue
+                pFill.color = alfa(if (a >= b) cUp else cDown, 0x22)
+                c.drawRect(xf(i) - ancho / 2, yP(maxOf(a, b)), xf(i) + ancho / 2, yP(minOf(a, b)), pFill) }
+            linea(c, k.spanA, alfa(cUp, 0x99), i0, i1, xf, yP); linea(c, k.spanB, alfa(cDown, 0x99), i0, i1, xf, yP)
+            linea(c, k.tenkan, azul, i0, i1, xf, yP); linea(c, k.kijun, naranja, i0, i1, xf, yP)
+            linea(c, k.chikou, alfa(violeta, 0x88), i0, i1, xf, yP, true)
+        }
+        if (cfg.kc) { val k = IndicadoresExtra.keltner(hi, lo, cl)
+            linea(c, k.alta, alfa(violeta, 0xAA), i0, i1, xf, yP, true); linea(c, k.media, alfa(violeta, 0x77), i0, i1, xf, yP); linea(c, k.baja, alfa(violeta, 0xAA), i0, i1, xf, yP, true) }
+        if (cfg.dc) { val d = IndicadoresExtra.donchian(hi, lo, cfg.dcN.coerceIn(2, 400))
+            linea(c, d.alta, alfa(azul, 0xBB), i0, i1, xf, yP); linea(c, d.media, alfa(azul, 0x66), i0, i1, xf, yP, true); linea(c, d.baja, alfa(azul, 0xBB), i0, i1, xf, yP) }
+        if (cfg.st) {
+            val s = IndicadoresExtra.supertrend(hi, lo, cl, cfg.supN.coerceIn(2, 200), cfg.supK.coerceIn(0.5f, 10f))
+            val sube = FloatArray(n) { if (s.dir[it] == 1) s.linea[it] else Float.NaN }
+            val baja = FloatArray(n) { if (s.dir[it] == -1) s.linea[it] else Float.NaN }
+            pLine.strokeWidth = 2f * d; linea(c, sube, cUp, i0, i1, xf, yP); linea(c, baja, cDown, i0, i1, xf, yP); pLine.strokeWidth = 1.4f * d
+            for (i in maxOf(i0, 1)..i1) if (s.dir[i] != 0 && s.dir[i - 1] != 0 && s.dir[i] != s.dir[i - 1]) {
+                pFill.color = if (s.dir[i] == 1) cUp else cDown
+                val y = if (s.dir[i] == 1) yP(lo[i]) + 8f * d else yP(hi[i]) - 8f * d
+                c.drawCircle(xf(i), y, 3.2f * d, pFill) }
+        }
+        if (cfg.smc) {
+            val s = IndicadoresExtra.smc(op, hi, lo, cl)
+            for (z in s.zonas) {
+                val fin = if (z.hasta < 0) i1 else z.hasta; if (fin < i0 || z.desde > i1) continue
+                val col = if (z.alcista) cUp else cDown
+                pFill.color = alfa(col, if (z.tipo == "OB") 0x38 else 0x1E)
+                val x0 = xf(maxOf(z.desde, i0)); val x1 = if (z.hasta < 0) w - padRpx else xf(fin)
+                c.drawRect(x0, yP(z.arriba), x1, yP(z.abajo), pFill)
+                texto(z.tipo, x0 + 2f * d, yP(z.arriba) + 10f * d, alfa(col, 0xDD))
+            }
+            for (m in s.marcas) { if (m.i !in i0..i1) continue
+                val col = if (m.alcista) cUp else cDown
+                pGuide.color = alfa(col, 0x99); c.drawLine(xf(maxOf(i0, m.i - 8)), yP(m.precio), xf(m.i), yP(m.precio), pGuide)
+                texto(m.texto, xf(m.i) - 22f * d, yP(m.precio) + (if (m.alcista) -3f else 11f) * d, col) }
+            pGuide.color = DexTema.TXT2
+        }
+        if (cfg.vp) IndicadoresExtra.perfil(hi, lo, vo, i0, i1)?.let { p ->
+            val mx = (p.volumen.maxOrNull() ?: 0f).takeIf { it > 0 } ?: return@let
+            val ancho = (w - padLpx - padRpx) * 0.25f; val derecha = w - padRpx
+            for (k in p.volumen.indices) {
+                val y0 = yP(p.desde + k * p.paso); val y1 = yP(p.desde + (k + 1) * p.paso)
+                val dentro = p.desde + (k + 0.5f) * p.paso in p.vaBaja..p.vaAlta
+                pFill.color = alfa(azul, if (dentro) 0x55 else 0x28)
+                c.drawRect(derecha - ancho * p.volumen[k] / mx, y1 + 0.5f * d, derecha, y0 - 0.5f * d, pFill)
+            }
+            pGuide.color = alfa(naranja, 0xCC); c.drawLine(padLpx, yP(p.poc), derecha, yP(p.poc), pGuide)
+            texto("POC", padLpx + 2f * d, yP(p.poc) - 3f * d, naranja); pGuide.color = DexTema.TXT2
+        }
+        if (cfg.piv) IndicadoresExtra.pivotesDiarios(LongArray(n) { v[it].t }, hi, lo, cl)?.let { pv ->
+            for ((nombre, p) in listOf("P" to pv.p, "R1" to pv.r1, "R2" to pv.r2, "S1" to pv.s1, "S2" to pv.s2)) {
+                val col = when { nombre.startsWith("R") -> cDown; nombre.startsWith("S") -> cUp; else -> DexTema.TXT2 }
+                linea(c, FloatArray(n) { p }, alfa(col, 0x99), i0, i1, xf, yP, true)
+                texto(nombre, padLpx + 2f * d, yP(p) - 3f * d, col) }
+        }
+        if (cfg.fib) for ((f, p) in IndicadoresExtra.fibonacci(hi, lo, i0, i1)) {
+            linea(c, FloatArray(n) { p }, alfa(naranja, if (f == 0.618f || f == 0.5f) 0xCC else 0x77), i0, i1, xf, yP, true)
+            texto("%.1f%%".format(f * 100), padLpx + 2f * d, yP(p) - 3f * d, naranja)
+        }
+    }
+
     private fun linea(c: Canvas, s: FloatArray, color: Int, i0: Int, i1: Int, xf: (Int) -> Float, yf: (Float) -> Float, dash: Boolean = false) {
         pLine.color = color; pLine.pathEffect = if (dash) DashPathEffect(floatArrayOf(5f * d, 4f * d), 0f) else null
         val path = Path(); var started = false
@@ -421,6 +502,7 @@ class GraficoTA(ctx: Context) : View(ctx) {
                 }
             } else linea(c, Indicadores.vwap(hi, lo, cl, vo), colV, i0, i1, xf, yP)
         }
+        dibujarAvanzados(c, v, op, hi, lo, cl, vo, i0, i1, xf, yP, w, pTop, pBot)
         val etiquetas = StringBuilder()
         cfg.medias.forEachIndexed { k, m -> if (m.on && m.n in 2..n) {
             linea(c, if (m.ema) Indicadores.ema(cl, m.n) else Indicadores.sma(cl, m.n), coloresMedia[k], i0, i1, xf, yP)
@@ -534,6 +616,10 @@ class GraficoTA(ctx: Context) : View(ctx) {
         if (cfg.atr) { val (t, b) = sig(); panel(c, t, b, "ATR ${cfg.atrN}", i0, i1, xf, w, listOf(Indicadores.atr(hi, lo, cl, cfg.atrN) to AppTheme.WARN)) }
         if (cfg.obv) { val (t, b) = sig(); panel(c, t, b, "OBV", i0, i1, xf, w, listOf(Indicadores.obv(cl, vo) to AppTheme.ACCENT2)) }
         if (cfg.cvd) { val (t, b) = sig(); panel(c, t, b, "CVD", i0, i1, xf, w, listOf(Indicadores.cvd(hi, lo, cl, vo, FloatArray(n) { v[it].compra }) to AppTheme.ACCENT)) }
+        if (cfg.adx) { val (t, b) = sig(); val a = IndicadoresExtra.adx(hi, lo, cl)
+            panel(c, t, b, "ADX 14  +DI −DI", i0, i1, xf, w, listOf(a.adx to AppTheme.WARN, a.masDI to cUp, a.menosDI to cDown), guias = listOf(25f)) }
+        if (cfg.sqz) { val (t, b) = sig(); val s = IndicadoresExtra.squeeze(hi, lo, cl)
+            panel(c, t, b, "Squeeze 20 " + if (s.on[n - 1]) "· ON (compressed)" else "· off", i0, i1, xf, w, emptyList(), histo = s.momentum) }
         if (cfg.cci) { val (t, b) = sig(); panel(c, t, b, "CCI ${cfg.cciN}", i0, i1, xf, w, listOf(Indicadores.cci(hi, lo, cl, cfg.cciN) to AppTheme.WARN), guias = listOf(-100f, 100f)) }
         if (cfg.wr) { val (t, b) = sig(); panel(c, t, b, "Williams %R ${cfg.wrN}", i0, i1, xf, w, listOf(Indicadores.williams(hi, lo, cl, cfg.wrN) to AppTheme.WARN), -100f to 0f, listOf(-80f, -20f)) }
 
