@@ -90,7 +90,7 @@ object AnalisisIA {
 
     private fun ultimo(a: FloatArray, desde: Int = 0): Float { for (i in a.size - 1 - desde downTo 0) if (!a[i].isNaN()) return a[i]; return Float.NaN }
 
-    fun evaluar(d: Datos): Resultado {
+    fun evaluar(d: Datos, pesos: Map<String, Double> = emptyMap()): Resultado {
         val v = d.velas
         val f = ArrayList<Factor>()
         val n = v.size
@@ -205,8 +205,9 @@ object AnalisisIA {
         for (p in pats) if (p.alcista != null) f.add(Factor(Grupo.GRAFICO, p.nombre, if (p.alcista) 1.0 else -1.0, "Candlestick pattern on the last closed candle"))
 
         // ── veredicto ──
-        val total = f.sumOf { it.puntos }
-        val maxPosible = f.sumOf { Math.abs(it.puntos).coerceAtLeast(1.0) }.coerceAtLeast(1.0)
+        fun w(x: Factor) = PesosFactores.peso(pesos, x.nombre)
+        val total = f.sumOf { it.puntos * w(it) }
+        val maxPosible = f.sumOf { (Math.abs(it.puntos) * w(it)).coerceAtLeast(1.0) }.coerceAtLeast(1.0)
         val confianza = (Math.abs(total) / maxPosible * 100).toInt().coerceIn(0, 95)
         val atr = ultimo(Indicadores.atr(h, l, c, 14)).toDouble().takeIf { !it.isNaN() } ?: (precio * 0.02)
         val atrPct = if (precio > 0) atr / precio * 100 else 0.0

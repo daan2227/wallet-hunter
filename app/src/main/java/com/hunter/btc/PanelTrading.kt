@@ -1267,6 +1267,7 @@ class PanelTrading(private val act: MainActivity, private val activo: () -> Merc
         if (trabajos.isEmpty()) return
         vigilando = true
         val tareasIA = BotIA.tareas(sim, ahora)
+        if (tareasIA.isNotEmpty()) BotIA.pesos = PesosFactores.cargar(act.applicationContext)
         Thread {
             val senales = try { BotIA.calcular(tareasIA) } catch (e: Throwable) { emptyList() }
             val res = trabajos.map { (a, desde) ->
@@ -1281,6 +1282,7 @@ class PanelTrading(private val act: MainActivity, private val activo: () -> Merc
                     cambio = sim.procesarVelas(a.clave, v, System.currentTimeMillis() / 1000) or cambio
                 }
                 cambio = BotIA.aplicar(sim, senales) or cambio
+                if (senales.isNotEmpty()) PesosFactores.guardar(act.applicationContext, BotIA.pesos)
                 notificar(); guardar(); if (vista.isAttachedToWindow) refrescar()
             }
         }.start()

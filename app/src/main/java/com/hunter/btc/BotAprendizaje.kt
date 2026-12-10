@@ -11,7 +11,7 @@ package com.hunter.btc
  *    que pasa al shortear contra una tendencia alcista.
  */
 object BotAprendizaje {
-    class Cierre(val largo: Boolean, val pnl: Double)
+    class Cierre(val largo: Boolean, val pnl: Double, val t: Long = 0)
     class Ajuste(val umbralMin: Int, val permitirLargo: Boolean, val permitirCorto: Boolean, val razon: String)
 
     /**
@@ -46,9 +46,18 @@ object BotAprendizaje {
         return Ajuste(umbral, permitirLargo, permitirCorto, "learning: " + notas.joinToString("; "))
     }
 
+    /** Horas del día (UTC) a evitar: con ≥4 operaciones, menos del 25% de aciertos y resultado negativo. */
+    fun horasMalas(cierres: List<Cierre>): Set<Int> {
+        val rec = cierres.takeLast(80).filter { it.t > 0 }
+        return (0..23).filter { hora ->
+            val h = rec.filter { (Math.floorDiv(it.t, 3600L) % 24).toInt() == hora }
+            h.size >= 4 && h.count { it.pnl > 0 } * 100 / h.size < 25 && h.sumOf { it.pnl } < 0
+        }.toSet()
+    }
+
     /** Operaciones cerradas del bot [simbolo] desde [creado] (más antigua primero), para alimentar [ajustar]. */
     fun cierresDe(historial: List<Simulador.Operacion>, simbolo: String, creado: Long): List<Cierre> =
         historial.filter { it.mercado == Simulador.Mercado.FUT && it.simbolo == simbolo && it.t >= creado &&
                 !it.lado.startsWith("Open") && it.salida > 0 && !it.motivo.contains("partial") && !it.motivo.startsWith("Close ") }
-            .map { Cierre(it.lado.contains("Long", true), it.pnl) }
+            .map { Cierre(it.lado.contains("Long", true), it.pnl, it.t) }
 }

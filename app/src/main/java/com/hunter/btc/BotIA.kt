@@ -9,7 +9,8 @@ package com.hunter.btc
 object BotIA {
     class Tarea(val id: Long, val clave: String, val activo: Mercado.Activo, val iv: String, val ultVela: Long, val modo: String = "")
     class Senal(val id: Long, val clave: String, val dir: Int, val confianza: Int, val stop: Double, val objetivo: Double,
-                val apal: Int, val precio: Double, val velaT: Long, val salir: Boolean = false)
+                val apal: Int, val precio: Double, val velaT: Long, val salir: Boolean = false,
+                /** Factores (nombre, puntos) de la entrada swing, para el aprendizaje de pesos. */ val factores: List<Pair<String, Double>> = emptyList())
 
     fun esScalp(iv: String) = iv == "1m" || iv == "5m"
     fun duracion(iv: String): Long = when (iv) { "1m" -> 60L; "5m" -> 300L; "15m" -> 900L; "1h" -> 3600L; "4h" -> 14_400L; "1d" -> 86_400L; else -> 3600L }
@@ -25,11 +26,12 @@ object BotIA {
     /** Decisión pura sobre velas ya CERRADAS (la última es la más reciente cerrada). */
     fun senalDe(id: Long, clave: String, cerradas: List<GraficoPrecio.Vela>, esCripto: Boolean = true): Senal? {
         if (cerradas.size < 60) return null
-        val r = AnalisisIA.evaluar(AnalisisIA.Datos(cerradas, esCripto = esCripto))
+        val r = AnalisisIA.evaluar(AnalisisIA.Datos(cerradas, esCripto = esCripto), pesos)
         val dir = when (r.veredicto) { AnalisisIA.Veredicto.LONG -> 1; AnalisisIA.Veredicto.SHORT -> -1; else -> 0 }
         val p = r.plan
+        val fac = r.factores.filter { it.puntos != 0.0 }.map { it.nombre to it.puntos }
         return Senal(id, clave, dir, r.confianza, p?.stop ?: 0.0, p?.objetivo1 ?: 0.0, p?.apalancamientoMax ?: 1,
-            cerradas.last().c.toDouble(), cerradas.last().t)
+            cerradas.last().c.toDouble(), cerradas.last().t, factores = fac)
     }
 
     /** Red (hilo de fondo). */
@@ -41,7 +43,14 @@ object BotIA {
         if (k.modo.isNotEmpty()) senalEstrategia(k.id, k.clave, cerradas, k.modo)
         else if (esScalp(k.iv)) {
             val libro = try { Scalping.desequilibrio(Mercado.libro(k.activo, 50)) } catch (e: Throwable) { null }
-            senalScalp(k.id, k.clave, cerradas, libro)
+            val sc = senalScalp(k.id, k.clave, cerradas, libro)
+            if (sc == null || sc.dir == 0) sc
+            else {
+                // confirmación con el escáner (motor swing): no operar si la lectura de fondo es la contraria
+                val fondo = AnalisisIA.evaluar(AnalisisIA.Datos(cerradas, esCripto = k.activo.tipo == Mercado.Tipo.CRYPTO)).veredicto
+                val choca = (sc.dir > 0 && fondo == AnalisisIA.Veredicto.SHORT) || (sc.dir < 0 && (fondo == AnalisisIA.Veredicto.LONG || fondo == AnalisisIA.Veredicto.SPOT))
+                if (choca) Senal(k.id, k.clave, 0, 0, 0.0, 0.0, 1, sc.precio, sc.velaT) else sc
+            }
         } else senalDe(k.id, k.clave, cerradas, k.activo.tipo == Mercado.Tipo.CRYPTO)
     }
 
@@ -71,12 +80,22 @@ object BotIA {
     /** Aplica las señales (mismo hilo que el resto del simulador). */
     /** Segundos de enfriamiento tras una pérdida antes de volver a abrir. */
     const val ENFRIAR_SEG = 20 * 60L
+    /** Pesos de factores (familia → peso); los cargan/guardan los que llaman desde prefs. */
+    @Volatile var pesos: MutableMap<String, Double> = HashMap()
+    /** Factores de la última entrada abierta por cada bot, para actualizar los pesos al cerrar. */
+    private val entradaFactores = HashMap<Long, List<Pair<String, Double>>>()
 
     fun aplicar(sim: Simulador, senales: List<Senal>): Boolean {
         var cambio = false
         for (s in senales) {
             val precio = sim.precios[s.clave]?.takeIf { it > 0 } ?: s.precio
             val bot = sim.bots.firstOrNull { it.id == s.id && it.tipo == "IA" }
+            // aprendizaje de pesos: si la posición de una entrada registrada ya se cerró, actualiza con su resultado
+            if (bot != null && bot.posId == 0L && entradaFactores.containsKey(bot.id)) {
+                val fac = entradaFactores.remove(bot.id)!!
+                BotAprendizaje.cierresDe(sim.historial, bot.simbolo, bot.creado).lastOrNull()?.let {
+                    pesos = PesosFactores.actualizar(pesos, fac, it.pnl > 0).toMutableMap() }
+            }
             var dir = s.dir; var conf = s.confianza
             if (bot != null && dir != 0) {
                 val cierres = BotAprendizaje.cierresDe(sim.historial, bot.simbolo, bot.creado)
@@ -93,6 +112,9 @@ object BotIA {
                 }
             }
             cambio = sim.senalIA(s.id, dir, conf, s.stop, s.objetivo, s.apal, precio, s.velaT, salir = s.salir) or cambio
+            // registra los factores de la entrada recién abierta (para aprender al cerrarla)
+            if (bot != null && dir != 0 && bot.posId != 0L && s.factores.isNotEmpty() && !entradaFactores.containsKey(bot.id))
+                entradaFactores[bot.id] = s.factores
         }
         return cambio
     }

@@ -43,4 +43,12 @@ class BotAprendizajeTest {
         assertTrue(cs[0].largo && cs[0].pnl > 0)
         assertFalse(cs[1].largo); assertTrue(cs[1].pnl < 0)
     }
+
+    @Test fun horasMalasDetectaLaFranja() {
+        val h3 = 3 * 3600L                      // operaciones a las 03:00 UTC, todas perdiendo
+        val cierres = List(5) { c(false, -2.0).let { BotAprendizaje.Cierre(it.largo, it.pnl, h3) } } +
+                      List(5) { BotAprendizaje.Cierre(true, 2.0, 10 * 3600L) }   // 10:00 ganando
+        val malas = BotAprendizaje.horasMalas(cierres)
+        assertTrue(3 in malas); assertTrue(10 !in malas)
+    }
 }

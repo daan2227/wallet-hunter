@@ -49,7 +49,14 @@ object VigilanciaDex {
             if (v.isEmpty()) continue
             sim.procesarVelas(k, v, ahora)
         }
-        try { BotIA.aplicar(sim, BotIA.calcular(BotIA.tareas(sim, ahora))) } catch (e: Exception) { }
+        try {
+            val tareas = BotIA.tareas(sim, ahora)
+            if (tareas.isNotEmpty()) {
+                BotIA.pesos = PesosFactores.cargar(ctx)
+                BotIA.aplicar(sim, BotIA.calcular(tareas))
+                PesosFactores.guardar(ctx, BotIA.pesos)
+            }
+        } catch (e: Exception) { }
         sim.devengar(ahora)
         val avisos = ArrayList(sim.eventos); sim.eventos.clear()
         // si mientras tanto se abrió la app, no se pisa lo que ella guardó (ella misma lo revisará)

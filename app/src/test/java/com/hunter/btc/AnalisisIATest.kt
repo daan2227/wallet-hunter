@@ -115,4 +115,13 @@ class AnalisisIATest {
         assertEquals(AnalisisIA.Veredicto.LONG, AnalisisIA.filtrarChop(AnalisisIA.Veredicto.LONG, 25f))   // con tendencia, intacto
         assertEquals(AnalisisIA.Veredicto.SHORT, AnalisisIA.filtrarChop(AnalisisIA.Veredicto.SHORT, Float.NaN))
     }
+
+    @Test fun evaluarRespetaLosPesos() {
+        val base = AnalisisIA.evaluar(AnalisisIA.Datos(alcista())).puntuacion
+        // bajar el peso de la familia "trend" reduce la puntuación de una tendencia alcista
+        val conPeso = AnalisisIA.evaluar(AnalisisIA.Datos(alcista()), mapOf("trend" to 0.5)).puntuacion
+        assertTrue(conPeso < base)
+        // sin pesos = comportamiento de siempre
+        assertEquals(base, AnalisisIA.evaluar(AnalisisIA.Datos(alcista()), emptyMap()).puntuacion, 1e-9)
+    }
 }
