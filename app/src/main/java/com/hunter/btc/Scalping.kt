@@ -30,9 +30,10 @@ object Scalping {
      * y RSI(7) en extremos. Stop a 1,2 ATR (mín. 0,15 %), objetivo a 1,5 veces el stop.
      */
     fun senal(v: List<GraficoPrecio.Vela>, libro: Double? = null): Senal? {
-        val n = v.size; if (n < 40) return null
+        val n = v.size; if (n < 55) return null
         val c = FloatArray(n) { v[it].c }; val h = FloatArray(n) { v[it].h }; val l = FloatArray(n) { v[it].l }; val vo = FloatArray(n) { v[it].vol }
         val e9 = Indicadores.ema(c, 9)[n - 1]; val e21 = Indicadores.ema(c, 21)[n - 1]
+        val e50a = Indicadores.ema(c, 50); val e50 = e50a[n - 1]; val e50p = e50a[n - 6]
         val vw = Indicadores.vwapSesion(LongArray(n) { v[it].t }, h, l, c, vo).media[n - 1]
         val rsi = Indicadores.rsi(c, 7)[n - 1]; val atr = Indicadores.atr(h, l, c, 14)[n - 1]
         val p = c[n - 1].toDouble(); if (p <= 0) return null
@@ -43,10 +44,17 @@ object Scalping {
         else if (c[n - 1] < c[n - 2] && c[n - 2] < c[n - 3] && c[n - 3] < c[n - 4]) { pts--; mot.add("3 falling closes") }
         if (libro != null) { if (libro > 0.15) { pts++; mot.add("book bids heavy") } else if (libro < -0.15) { pts--; mot.add("book asks heavy") } }
         if (!rsi.isNaN()) { if (rsi > 85 && pts > 0) { pts--; mot.add("RSI(7) overbought") } else if (rsi < 15 && pts < 0) { pts++; mot.add("RSI(7) oversold") } }
-        val dir = when { pts >= 3 -> 1; pts <= -3 -> -1; else -> 0 }
-        val dist = maxOf(if (atr.isNaN()) 0.0 else 1.2 * atr, p * 0.0015)
-        val apal = (0.25 / (dist / p)).toInt().coerceIn(1, 50)
-        val conf = (40 + Math.abs(pts) * 12).coerceAtMost(95)
+        // tendencia de fondo (EMA50 y su pendiente): no operar en su contra, que es lo que sangra
+        val tendencia = when { e50.isNaN() || e50p.isNaN() -> 0; p > e50 && e50 >= e50p -> 1; p < e50 && e50 <= e50p -> -1; else -> 0 }
+        var dir = when { pts >= 3 -> 1; pts <= -3 -> -1; else -> 0 }
+        if (dir != 0 && tendencia != 0 && dir != tendencia) { mot.add("against the EMA50 trend — skipped"); dir = 0 }
+        else if (dir != 0 && dir == tendencia) mot.add("with the trend")
+        // stop/objetivo: suelo bastante por encima de la comisión de ida y vuelta (2·0,05 %)
+        val dist = maxOf(if (atr.isNaN()) 0.0 else 1.2 * atr, p * 0.0025)
+        val apal = (0.20 / (dist / p)).toInt().coerceIn(1, 10)      // antes hasta 50x: demasiado para scalp
+        // confianza variable: fuerza de la señal + si va con la tendencia + estiramiento del RSI
+        val conf = (38 + Math.abs(pts) * 11 + (if (dir != 0 && dir == tendencia) 8 else 0) +
+                    (if (!rsi.isNaN()) (Math.abs(rsi - 50) / 5).toInt() else 0)).coerceIn(0, 95)
         return Senal(dir, conf, if (dir >= 0) p - dist else p + dist, if (dir >= 0) p + 1.5 * dist else p - 1.5 * dist, apal, mot)
     }
 

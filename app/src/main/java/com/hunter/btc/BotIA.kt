@@ -69,11 +69,30 @@ object BotIA {
     }
 
     /** Aplica las señales (mismo hilo que el resto del simulador). */
+    /** Segundos de enfriamiento tras una pérdida antes de volver a abrir. */
+    const val ENFRIAR_SEG = 20 * 60L
+
     fun aplicar(sim: Simulador, senales: List<Senal>): Boolean {
         var cambio = false
         for (s in senales) {
             val precio = sim.precios[s.clave]?.takeIf { it > 0 } ?: s.precio
-            cambio = sim.senalIA(s.id, s.dir, s.confianza, s.stop, s.objetivo, s.apal, precio, s.velaT, salir = s.salir) or cambio
+            val bot = sim.bots.firstOrNull { it.id == s.id && it.tipo == "IA" }
+            var dir = s.dir; var conf = s.confianza
+            if (bot != null && dir != 0) {
+                val cierres = BotAprendizaje.cierresDe(sim.historial, bot.simbolo, bot.creado)
+                val aj = BotAprendizaje.ajustar(cierres, bot.umbral)
+                // enfriamiento: si la última operación cerrada fue pérdida y fue hace poco, no reabrir
+                val ultima = cierres.lastOrNull()
+                val ultT = sim.historial.lastOrNull { it.mercado == Simulador.Mercado.FUT && it.simbolo == bot.simbolo && it.salida > 0 && !it.lado.startsWith("Open") }?.t ?: 0L
+                when {
+                    ultima != null && ultima.pnl < 0 && s.velaT - ultT in 1 until ENFRIAR_SEG ->
+                        { sim.eventos.add("AI bot ${bot.simbolo}: cooling down after a loss"); dir = 0 }
+                    conf < aj.umbralMin -> { sim.eventos.add("AI bot ${bot.simbolo}: ${aj.razon}; confidence $conf% < ${aj.umbralMin}% — waiting"); dir = 0 }
+                    dir > 0 && !aj.permitirLargo -> { sim.eventos.add("AI bot ${bot.simbolo}: ${aj.razon}"); dir = 0 }
+                    dir < 0 && !aj.permitirCorto -> { sim.eventos.add("AI bot ${bot.simbolo}: ${aj.razon}"); dir = 0 }
+                }
+            }
+            cambio = sim.senalIA(s.id, dir, conf, s.stop, s.objetivo, s.apal, precio, s.velaT, salir = s.salir) or cambio
         }
         return cambio
     }
