@@ -163,6 +163,16 @@ class Simulador {
 
         /** Resultado neto de operaciones de futuros: PnL de los cierres menos comisiones de apertura. */
         fun resultadoFut(ops: List<Operacion>) = ops.filter { it.mercado == Mercado.FUT }.sumOf { if (it.lado.startsWith("Open")) -it.comision else it.pnl }
+
+        /**
+         * Margen escalado por la confianza: a la confianza mínima usa la mitad del
+         * [base]; sube hasta 1,5× cuando la confianza es máxima. Así el bot arriesga
+         * más en sus mejores señales y menos en las justas.
+         */
+        fun margenPorConfianza(base: Double, confianza: Int, umbral: Int): Double {
+            val lo = umbral.coerceIn(1, 99); val f = ((confianza - lo).toDouble() / (100 - lo)).coerceIn(0.0, 1.0)
+            return base * (0.5 + f)
+        }
     }
 
     private fun nuevoId() = sigId++
@@ -376,6 +386,7 @@ class Simulador {
             historial.add(Operacion(t, Mercado.FUT, p.simbolo, lado, p.entrada, precio, q, pnl - com,
                 com, if (motivo == "Close") "Close ${Math.round(f * 100)}%" else motivo))
             metricas(p, t)
+            bots.firstOrNull { it.tipo == "IA" && it.posId == id }?.let { it.beneficio += pnl - com }   // PnL del parcial al bot
             return
         }
         posiciones.remove(p)
@@ -640,15 +651,27 @@ class Simulador {
         }
         // en one-way no se mezcla con posiciones del usuario en el mismo par
         if (!hedge && posiciones.any { it.clave == b.clave }) { eventos.add("AI bot ${b.simbolo}: you have a position on this pair, signal skipped"); return true }
-        if (fut + 1e-9 < b.importe * (1 + b.apalMax * COM_TAKER)) { eventos.add("AI bot ${b.simbolo}: not enough $MONEDA in Futures, signal skipped"); return true }
+        val margen = margenPorConfianza(b.importe, confianza, b.umbral).coerceAtMost(fut / (1 + b.apalMax * COM_TAKER)).coerceAtLeast(MIN_ORDEN / b.apalMax)
+        if (fut + 1e-9 < margen * (1 + b.apalMax * COM_TAKER)) { eventos.add("AI bot ${b.simbolo}: not enough $MONEDA in Futures, signal skipped"); return true }
         val sl = if (stop > 0 && (if (largo) stop < precio else stop > precio)) stop else 0.0
         val tp = if (objetivo > 0 && (if (largo) objetivo > precio else objetivo < precio)) objetivo else 0.0
         var x = apalPlan.coerceIn(1, b.apalMax)
         // el stop tiene que quedar antes de la liquidación
         while (x > 1 && sl > 0 && (if (largo) sl <= liquidacionDe(precio, x, true) else sl >= liquidacionDe(precio, x, false))) x--
-        val err = abrirFuturo(b.clave, b.activo, b.simbolo, largo, b.importe, x, precio, tp, sl, t = t)
+        val err = abrirFuturo(b.clave, b.activo, b.simbolo, largo, margen, x, precio, tp, sl, t = t)
         if (err != null) { eventos.add("AI bot ${b.simbolo}: $err"); return true }
         b.posId = posiciones.lastOrNull { it.clave == b.clave && it.long == largo }?.id ?: 0
+        // plan de salida del bot: parciales (TP1 +1R 50%, TP2 +2R 30%), break-even al TP1 y trailing ~1R
+        posiciones.firstOrNull { it.id == b.posId }?.let { p ->
+            if (sl > 0) {
+                val r = Math.abs(precio - sl); val dd = if (largo) 1 else -1
+                p.escalones.clear()
+                p.escalones.add(doubleArrayOf(precio + dd * r, p.qty * 0.5))
+                p.escalones.add(doubleArrayOf(precio + dd * 2 * r, p.qty * 0.3))
+                p.escalones.sortBy { Math.abs(it[0] - precio) }
+                p.beTp1 = true; p.trailPct = (r / precio * 100).coerceIn(0.05, 20.0); p.extremo = precio
+            }
+        }
         historial.lastOrNull()?.let { if (it.motivo == "Market") historial[historial.size - 1] = Operacion(it.t, it.mercado, it.simbolo, it.lado, it.entrada, it.salida, it.qty, it.pnl, it.comision, "AI bot", "confidence $confianza%") }
         eventos.add("AI bot ${b.simbolo}: opened ${if (largo) "long" else "short"} ${x}x at ${fmtSim(precio)} (confidence $confianza%)")
         return true
@@ -921,19 +944,7 @@ class Simulador {
     private fun procesarBots(clave: String, lo: Double, hi: Double, ultimo: Double, t: Long, inicio: Long): Boolean {
         var cambio = false
         for (b in bots.filter { it.clave == clave && it.creado <= inicio }) {
-            if (b.tipo == "IA") {                             // decide con velas cerradas fuera (BotIA); aquí solo el break-even del scalping
-                if (b.iv != "1m" && b.iv != "5m") continue
-                val p = posiciones.firstOrNull { it.id == b.posId } ?: continue
-                if (p.sl <= 0) continue
-                val r = Math.abs(p.entrada - p.sl)
-                val enContra = if (p.long) p.sl < p.entrada else p.sl > p.entrada
-                if (!enContra || r < p.entrada * 0.002) continue
-                if (if (p.long) hi >= p.entrada + r else lo <= p.entrada - r) {
-                    p.sl = p.entrada * (1 + (if (p.long) 1 else -1) * 2 * COM_TAKER)        // cubre las comisiones
-                    eventos.add("AI scalp bot ${b.simbolo}: stop moved to break-even"); cambio = true
-                }
-                continue
-            }
+            if (b.tipo == "IA") continue                     // decide fuera (BotIA); sus salidas (parciales, BE, trailing) las lleva el bucle de posiciones
             if (b.tipo != "DCA" && b.tipo != "GRID") continue            // los bots nuevos van en procesarBotsNuevos
             if (b.tipo == "DCA") {
                 if (t < b.proximo) continue

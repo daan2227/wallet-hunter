@@ -49,6 +49,6 @@ object BotAprendizaje {
     /** Operaciones cerradas del bot [simbolo] desde [creado] (más antigua primero), para alimentar [ajustar]. */
     fun cierresDe(historial: List<Simulador.Operacion>, simbolo: String, creado: Long): List<Cierre> =
         historial.filter { it.mercado == Simulador.Mercado.FUT && it.simbolo == simbolo && it.t >= creado &&
-                !it.lado.startsWith("Open") && it.salida > 0 }
+                !it.lado.startsWith("Open") && it.salida > 0 && !it.motivo.contains("partial") && !it.motivo.startsWith("Close ") }
             .map { Cierre(it.lado.contains("Long", true), it.pnl) }
 }
