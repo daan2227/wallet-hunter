@@ -36,7 +36,11 @@ object Scalping {
         val e50a = Indicadores.ema(c, 50); val e50 = e50a[n - 1]; val e50p = e50a[n - 6]
         val vw = Indicadores.vwapSesion(LongArray(n) { v[it].t }, h, l, c, vo).media[n - 1]
         val rsi = Indicadores.rsi(c, 7)[n - 1]; val atr = Indicadores.atr(h, l, c, 14)[n - 1]
+        val adx = IndicadoresExtra.adx(h, l, c, 14).adx[n - 1]
         val p = c[n - 1].toDouble(); if (p <= 0) return null
+        // mercado lateral: sin tendencia (ADX bajo) o demasiado quieto → no operar (se come comisiones)
+        if (!adx.isNaN() && adx < 18f) return Senal(0, 0, 0.0, 0.0, 1, listOf("ranging (ADX ${adx.toInt()} < 18) — skipped"))
+        if (!atr.isNaN() && atr / p < 0.0008) return Senal(0, 0, 0.0, 0.0, 1, listOf("too quiet (ATR ${"%.2f".format(atr / p * 100)}%) — skipped"))
         var pts = 0; val mot = ArrayList<String>()
         if (!e9.isNaN() && !e21.isNaN()) { if (e9 > e21) { pts++; mot.add("EMA9 > EMA21") } else if (e9 < e21) { pts--; mot.add("EMA9 < EMA21") } }
         if (!vw.isNaN()) { if (p > vw) { pts++; mot.add("above VWAP") } else if (p < vw) { pts--; mot.add("below VWAP") } }

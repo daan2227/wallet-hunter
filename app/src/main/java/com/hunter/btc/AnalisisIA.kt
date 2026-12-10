@@ -224,7 +224,10 @@ object AnalisisIA {
         val diario = f.firstOrNull { it.nombre == "Daily trend" }?.puntos?.let { if (it > 0) 1 else -1 } ?: 0
         val mtf = f.firstOrNull { it.nombre.startsWith("Timeframes") }?.puntos?.let { if (it > 0.1) 1 else if (it < -0.1) -1 else 0 } ?: 0
         val tendFondo = pe200 + diario + mtf   // −3..+3
-        val veredicto = filtrarTendencia(veredictoBruto, tendFondo, total)
+        val adxV = ultimo(IndicadoresExtra.adx(h, l, c, 14).adx)
+        val veredicto = filtrarChop(filtrarTendencia(veredictoBruto, tendFondo, total), adxV)
+        if (veredicto != veredictoBruto && !f.any { it.nombre == "Trend filter" } && (veredictoBruto == Veredicto.LONG || veredictoBruto == Veredicto.SHORT))
+            f.add(Factor(Grupo.GRAFICO, "Range filter", 0.0, "No clear trend (ADX ${if (adxV.isNaN()) "?" else adxV.toInt().toString()} < 18): leveraged ${veredictoBruto.nombre} ${if (veredicto == Veredicto.SPOT) "softened to Spot" else "held off"}"))
         if (veredicto != veredictoBruto) f.add(Factor(Grupo.GRAFICO, "Trend filter", 0.0,
             "${veredictoBruto.nombre} blocked: it goes against the background trend (EMA200/daily/timeframes = ${if (tendFondo > 0) "up" else if (tendFondo < 0) "down" else "mixed"})"))
         val (sop, res) = niveles(v)
@@ -252,6 +255,14 @@ object AnalisisIA {
      * Un corto contra una subida pasa a ESPERAR; un largo apalancado contra una
      * bajada fuerte pasa a Spot (o a ESPERAR si la señal es floja).
      */
+    /** Filtro de mercado lateral: con ADX < 18 no hay tendencia; un corto pasa a ESPERAR y un largo a Spot (sin apalancar). */
+    fun filtrarChop(v: Veredicto, adx: Float): Veredicto = when {
+        adx.isNaN() || adx >= 18f -> v
+        v == Veredicto.SHORT -> Veredicto.ESPERAR
+        v == Veredicto.LONG -> Veredicto.SPOT
+        else -> v
+    }
+
     fun filtrarTendencia(bruto: Veredicto, tendFondo: Int, total: Double): Veredicto = when {
         bruto == Veredicto.SHORT && tendFondo >= 1 -> Veredicto.ESPERAR
         bruto == Veredicto.LONG && tendFondo <= -2 -> if (total >= 1.5) Veredicto.SPOT else Veredicto.ESPERAR

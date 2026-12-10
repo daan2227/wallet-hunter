@@ -378,4 +378,14 @@ class SimuladorTest {
         assertEquals(1, b.operaciones)
         assertEquals("DONCHIAN", Simulador.deJson(s.aJson()).bots.single().modo)
     }
+
+    @Test fun botIADescartaObjetivoMinusculo() {
+        val s = conBotIA(); val b = s.bots[0]
+        // objetivo a +0,05 % (< 2×comisiones+funding) → no abre
+        assertTrue(s.senalIA(b.id, 1, 90, 99.0, 100.05, 3, 100.0, T0, T0))
+        assertTrue(s.posiciones.isEmpty())
+        // objetivo amplio → sí abre (vela nueva)
+        assertTrue(s.senalIA(b.id, 1, 90, 95.0, 110.0, 3, 100.0, T0 + 3600, T0 + 3600))
+        assertEquals(1, s.posiciones.size)
+    }
 }

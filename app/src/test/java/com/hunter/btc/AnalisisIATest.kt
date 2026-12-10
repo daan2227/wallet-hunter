@@ -108,4 +108,11 @@ class AnalisisIATest {
             tendencias = mapOf("15m" to 1, "1h" to 1, "4h" to 1, "1d" to 1)))
         assertTrue(r.veredicto != AnalisisIA.Veredicto.SHORT)   // ya no shortea contra la subida de fondo
     }
+
+    @Test fun filtroDeRangoPuro() {
+        assertEquals(AnalisisIA.Veredicto.ESPERAR, AnalisisIA.filtrarChop(AnalisisIA.Veredicto.SHORT, 10f))
+        assertEquals(AnalisisIA.Veredicto.SPOT, AnalisisIA.filtrarChop(AnalisisIA.Veredicto.LONG, 10f))
+        assertEquals(AnalisisIA.Veredicto.LONG, AnalisisIA.filtrarChop(AnalisisIA.Veredicto.LONG, 25f))   // con tendencia, intacto
+        assertEquals(AnalisisIA.Veredicto.SHORT, AnalisisIA.filtrarChop(AnalisisIA.Veredicto.SHORT, Float.NaN))
+    }
 }

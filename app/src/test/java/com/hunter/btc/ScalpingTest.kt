@@ -212,4 +212,12 @@ class ScalpingTest {
         val c = Indicadores.cvd(floatArrayOf(2f, 2f), floatArrayOf(1f, 1f), floatArrayOf(2f, 1f), floatArrayOf(10f, 10f), floatArrayOf(7f, Float.NaN))
         assertEquals(4f, c[0], 1e-6f); assertEquals(-6f, c[1], 1e-6f)
     }
+
+    @Test fun scalpNoOperaEnLateral() {
+        // sierra plana ±0,05 %: ADX bajo → sin señal
+        val v = ArrayList<GraficoPrecio.Vela>(); var p = 100f
+        for (i in 0 until 80) { val c = 100f + (if (i % 2 == 0) 0.05f else -0.05f); v.add(GraficoPrecio.Vela(T0 + i * 60L, p, maxOf(p, c) + 0.02f, minOf(p, c) - 0.02f, c, 10f)); p = c }
+        val s = Scalping.senal(v, libro = 0.3)
+        assertEquals(0, s?.dir)
+    }
 }
