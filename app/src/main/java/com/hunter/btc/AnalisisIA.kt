@@ -212,12 +212,21 @@ object AnalisisIA {
         val atrPct = if (precio > 0) atr / precio * 100 else 0.0
         // derivados muy cargados en contra → Spot en vez de Long apalancado
         val derivadosEnContra = f.filter { it.grupo == Grupo.MERCADO && (it.nombre.startsWith("Funding") || it.nombre.startsWith("Accounts")) }.sumOf { it.puntos } <= -1
-        val veredicto = when {
+        val veredictoBruto = when {
             total >= 2.5 && !derivadosEnContra && d.esCripto -> Veredicto.LONG
             total >= 1.5 -> Veredicto.SPOT
             total <= -2.5 && d.esCripto -> Veredicto.SHORT
             else -> Veredicto.ESPERAR
         }
+        // ── filtro de tendencia de fondo (EMA200 + diario + alineación de temporalidades) ──
+        // No operar contra la tendencia dominante: shortear en subida y comprar apalancado en bajada es lo que más sangra.
+        val pe200 = if (!e200.isNaN()) (if (c.last() > e200) 1 else -1) else 0
+        val diario = f.firstOrNull { it.nombre == "Daily trend" }?.puntos?.let { if (it > 0) 1 else -1 } ?: 0
+        val mtf = f.firstOrNull { it.nombre.startsWith("Timeframes") }?.puntos?.let { if (it > 0.1) 1 else if (it < -0.1) -1 else 0 } ?: 0
+        val tendFondo = pe200 + diario + mtf   // −3..+3
+        val veredicto = filtrarTendencia(veredictoBruto, tendFondo, total)
+        if (veredicto != veredictoBruto) f.add(Factor(Grupo.GRAFICO, "Trend filter", 0.0,
+            "${veredictoBruto.nombre} blocked: it goes against the background trend (EMA200/daily/timeframes = ${if (tendFondo > 0) "up" else if (tendFondo < 0) "down" else "mixed"})"))
         val (sop, res) = niveles(v)
         val plan = when (veredicto) {
             Veredicto.LONG, Veredicto.SPOT -> {
@@ -235,6 +244,18 @@ object AnalisisIA {
             else -> null
         }
         return Resultado(veredicto, total, confianza, f, pats, sop, res, plan, atrPct)
+    }
+
+    /**
+     * Filtro de tendencia de fondo: no deja operar contra la tendencia dominante
+     * ([tendFondo] de −3 a +3: EMA200 + diario + alineación de temporalidades).
+     * Un corto contra una subida pasa a ESPERAR; un largo apalancado contra una
+     * bajada fuerte pasa a Spot (o a ESPERAR si la señal es floja).
+     */
+    fun filtrarTendencia(bruto: Veredicto, tendFondo: Int, total: Double): Veredicto = when {
+        bruto == Veredicto.SHORT && tendFondo >= 1 -> Veredicto.ESPERAR
+        bruto == Veredicto.LONG && tendFondo <= -2 -> if (total >= 1.5) Veredicto.SPOT else Veredicto.ESPERAR
+        else -> bruto
     }
 
     /** Apalancamiento máximo prudente: que el stop no supere ~40 % del margen, tope 10x. */

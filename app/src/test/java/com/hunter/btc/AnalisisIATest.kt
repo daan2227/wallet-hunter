@@ -85,4 +85,27 @@ class AnalisisIATest {
         assertEquals(base.puntuacion - 1.5, contra.puntuacion, 1e-6)
         assertTrue(alineado.factores.any { it.nombre == "Timeframes aligned" })
     }
+
+    @Test fun filtroDeTendenciaPuro() {
+        // corto contra tendencia de fondo al alza → ESPERAR
+        assertEquals(AnalisisIA.Veredicto.ESPERAR, AnalisisIA.filtrarTendencia(AnalisisIA.Veredicto.SHORT, 1, -3.0))
+        assertEquals(AnalisisIA.Veredicto.ESPERAR, AnalisisIA.filtrarTendencia(AnalisisIA.Veredicto.SHORT, 3, -5.0))
+        // corto a favor de la bajada → se respeta
+        assertEquals(AnalisisIA.Veredicto.SHORT, AnalisisIA.filtrarTendencia(AnalisisIA.Veredicto.SHORT, -1, -3.0))
+        assertEquals(AnalisisIA.Veredicto.SHORT, AnalisisIA.filtrarTendencia(AnalisisIA.Veredicto.SHORT, 0, -3.0))
+        // largo apalancado contra bajada fuerte → Spot (si la señal aguanta) o ESPERAR
+        assertEquals(AnalisisIA.Veredicto.SPOT, AnalisisIA.filtrarTendencia(AnalisisIA.Veredicto.LONG, -2, 3.0))
+        assertEquals(AnalisisIA.Veredicto.ESPERAR, AnalisisIA.filtrarTendencia(AnalisisIA.Veredicto.LONG, -3, 1.0))
+        // largo a favor → se respeta
+        assertEquals(AnalisisIA.Veredicto.LONG, AnalisisIA.filtrarTendencia(AnalisisIA.Veredicto.LONG, 2, 3.0))
+    }
+
+    @Test fun filtroDeTendenciaEnElMotor() {
+        // serie bajista pero con todas las temporalidades y el diario al alza: el corto se bloquea
+        val sube = alcista()
+        val baja = sube.map { k -> vela((k.t / 3600).toInt(), 20000f / k.o, 20000f / k.l, 20000f / k.h, 20000f / k.c) }
+        val r = AnalisisIA.evaluar(AnalisisIA.Datos(baja, diarias = alcista(60),
+            tendencias = mapOf("15m" to 1, "1h" to 1, "4h" to 1, "1d" to 1)))
+        assertTrue(r.veredicto != AnalisisIA.Veredicto.SHORT)   // ya no shortea contra la subida de fondo
+    }
 }
