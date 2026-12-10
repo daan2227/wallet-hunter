@@ -245,6 +245,10 @@ object WeakController {
             (layoutParams as LinearLayout.LayoutParams).topMargin = dp(8)
             setOnClickListener { dialogoXpub() }
         })
+        root.addView(Ui.ghost(a, "Brainwallet check…", AppTheme.TXT_PRI).apply {
+            (layoutParams as LinearLayout.LayoutParams).topMargin = dp(8)
+            setOnClickListener { dialogoBrainwallet() }
+        })
         val vCargadas = TextView(a).apply {
             textSize = AppTheme.SP_CAPTION; setTextColor(AppTheme.ACCENT)
             typeface = AppTheme.medium(context); visibility = android.view.View.GONE
@@ -1140,6 +1144,57 @@ object WeakController {
     } catch (e: Throwable) { -1L }
 
     /** Deriva las claves públicas de un xpub y las añade a la lista a auditar. */
+    /**
+     * Comprueba brainwallets: para cada frase prueba la clave SHA-256(frase) y mira si
+     * alguna de sus direcciones está en la lista de direcciones objetivo. Para auditar
+     * TUS propias brainwallets. La frase que acierte se guarda en el baúl.
+     */
+    private fun dialogoBrainwallet() {
+        val a = act ?: return
+        fun campo(hint: String, ini: String) = EditText(a).apply {
+            this.hint = hint; setText(ini); setHorizontallyScrolling(false); maxLines = 6; minLines = 3
+            textSize = AppTheme.SP_CAPTION; typeface = AppTheme.mono(context)
+            setTextColor(AppTheme.TXT_PRI); setHintTextColor(AppTheme.TXT_MUTED)
+        }
+        val etDir = campo("Your addresses, one per line", "")
+        val etFrases = campo("Passphrases to try, one per line", "")
+        val cont = LinearLayout(a).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(10), dp(20), dp(4))
+            addView(TextView(a).apply { text = "Target addresses"; textSize = AppTheme.SP_CAPTION; setTextColor(AppTheme.TXT_SEC); setPadding(0, dp(4), 0, dp(4)) })
+            addView(etDir)
+            addView(TextView(a).apply { text = "Passphrases"; textSize = AppTheme.SP_CAPTION; setTextColor(AppTheme.TXT_SEC); setPadding(0, dp(12), 0, dp(4)) })
+            addView(etFrases)
+            addView(TextView(a).apply { text = "Private key = SHA-256 of the phrase. For auditing your own brainwallets."
+                textSize = AppTheme.SP_CAPTION; setTextColor(AppTheme.TXT_MUTED); setPadding(0, dp(10), 0, 0) })
+        }
+        androidx.appcompat.app.AlertDialog.Builder(a)
+            .setTitle("Brainwallet check")
+            .setView(ScrollView(a).apply { addView(cont) })
+            .setPositiveButton("Search") { _, _ ->
+                val objetivos = etDir.text.toString().split('\n').map { it.trim() }.filter { it.length > 20 }.toHashSet()
+                val frases = etFrases.text.toString().split('\n').map { it.trim() }.filter { it.isNotEmpty() }
+                if (objetivos.isEmpty() || frases.isEmpty()) { aviso("Enter at least one address and one passphrase."); return@setPositiveButton }
+                aviso("Checking ${frases.size} passphrase(s)…")
+                val ctx = appCtx ?: return@setPositiveButton
+                Thread {
+                    val der = Brainwallet.Direcciones { ph ->
+                        val out = HashSet<String>()
+                        try { HunterEngine.direccionesDe(ph).split('\n').forEach { val i = it.indexOf('='); if (i > 0) out.add(it.substring(i + 1).trim()) } } catch (e: Throwable) {}
+                        out
+                    }
+                    val hall = try { Brainwallet.buscar(frases.asSequence(), objetivos, der,
+                        progreso = { n -> h.post { if (act != null) aviso("Tried $n…") } }) } catch (e: Throwable) { null }
+                    h.post {
+                        if (hall != null) {
+                            MatchVault.guardarClave(ctx, hall.privHex, "brainwallet", "BRAINWALLET phrase match")
+                            aviso("✓ Brainwallet found for \"${hall.frase}\" → ${hall.direccion}. Saved to the vault.")
+                        } else aviso("No brainwallet matched those addresses.")
+                    }
+                }.apply { isDaemon = true; start() }
+            }
+            .setNegativeButton("Cancel", null).show()
+    }
+
     private fun dialogoXpub() {
         val a = act ?: return
         fun campo(hint: String, numero: Boolean, ini: String) = EditText(a).apply {
