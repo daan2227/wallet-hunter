@@ -466,6 +466,16 @@ internal fun MainActivity.buildRecoveryTab(): ScrollView {
     btnRow.addView(btnStartRecovery); btnRow.addView(btnCancelRecovery)
     recoveryPage.addView(btnRow)
 
+    // ── Recuperación avanzada: passphrase, orden equivocado y erratas ──
+    val btnAvanzada = Button(this).apply {
+        text = "Advanced…"; textSize = AppTheme.SP_BODY; setTextColor(AppTheme.TXT_PRI)
+        background = Ui.cardBg(AppTheme.R_KEY, AppTheme.BG_ELEV, context); typeface = AppTheme.medium(context)
+        isAllCaps = false; stateListAnimator = null
+        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(50)).apply { bottomMargin = dp(8) }
+        setOnClickListener { Ui.pulso(this); abrirRecoveryAvanzada(palabras, etTarget?.text?.toString()?.trim() ?: "", recoveryEngine?.listaOrdenada() ?: emptyList()) }
+    }
+    recoveryPage.addView(btnAvanzada)
+
     val btnSaveWallet = Button(this).apply {
         text = "Add to your wallets"; textSize = AppTheme.SP_TITLE
         setTextColor(AppTheme.ON_ACCENT)
@@ -637,4 +647,80 @@ internal fun MainActivity.buildRecoveryTab(): ScrollView {
 
     recoveryScroll.addView(recoveryPage)
     return recoveryScroll
+}
+
+/**
+ * Diálogo de recuperación avanzada (passphrase olvidada, orden equivocado, erratas).
+ * La generación de candidatas es pura ([RecoveryAvanzada]); la comprobación de cada
+ * una contra la dirección objetivo la hace el motor nativo. Todo para TU propia cartera.
+ */
+internal fun MainActivity.abrirRecoveryAvanzada(palabras: List<String>, objetivo: String, dic: List<String>) {
+    if (dic.size != 2048) { Toast.makeText(this, "BIP39 word list not loaded.", Toast.LENGTH_SHORT).show(); return }
+    if (objetivo.isEmpty()) { Toast.makeText(this, "Enter the target address of the wallet you are recovering.", Toast.LENGTH_LONG).show(); return }
+    val indexMap = HashMap<String, Int>(4096); dic.forEachIndexed { i, w -> indexMap[w] = i }
+    val idx = { w: String -> indexMap[w] ?: -1 }
+    val tipadas = palabras.map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+
+    val cont = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), dp(4)) }
+    fun txt(t: String, c: Int = AppTheme.TXT_SEC, sp: Float = 13f) = TextView(this).apply { text = t; textSize = sp; setTextColor(c); setPadding(0, dp(6), 0, dp(2)) }
+    var modo = 0
+    lateinit var pintar: () -> Unit
+    val segModo = Ui.subpestanas(this, listOf("Passphrase", "Wrong order", "Fix typos"), 0) { modo = it; pintar() }
+    cont.addView(segModo)
+    val etPass = EditText(this).apply { hint = "One passphrase per line (word 25)"; setText(""); minLines = 3; textSize = 15f
+        setTextColor(AppTheme.TXT_PRI); setHintTextColor(AppTheme.TXT_SEC) }
+    val info = txt("")
+    cont.addView(info); cont.addView(etPass)
+    pintar = {
+        info.text = when (modo) {
+            0 -> "Type all your words above, then the passphrases to try here. Needs the target address. No passphrase gives a wrong-but-valid wallet, so only the target tells them apart."
+            1 -> "Type all your words above in any order. Tries re-orderings whose BIP39 checksum is valid against the target address."
+            else -> "Type your words above; any word that is not in the BIP39 list is treated as a typo and replaced by the closest valid words."
+        }
+        etPass.visibility = if (modo == 0) android.view.View.VISIBLE else android.view.View.GONE
+    }
+
+    pintar()
+    val prog = TextView(this).apply { textSize = 13f; setTextColor(AppTheme.TXT_SEC); setPadding(0, dp(10), 0, 0) }
+    cont.addView(prog)
+
+    var hilo: Thread? = null
+    val dlg = DexTema.dialogo(this).setTitle("Advanced recovery")
+        .setView(ScrollView(this).apply { addView(cont) })
+        .setPositiveButton("Search", null).setNegativeButton("Close", null).create()
+    dlg.setOnDismissListener { hilo?.interrupt() }
+    dlg.show()
+    // derivador nativo: todas las direcciones de "frase" (incluye |passphrase)
+    val derivar = RecoveryAvanzada.Derivador { frase ->
+        val out = HashSet<String>()
+        try { val o = org.json.JSONObject(HunterEngine.deriveWallet(frase, false)); o.keys().forEach { k -> o.optString(k).takeIf { it.length > 20 }?.let { out.add(it) } } } catch (e: Throwable) {}
+        out
+    }
+
+    dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+        if (hilo?.isAlive == true) return@setOnClickListener
+        if (tipadas.size !in intArrayOf(12, 15, 18, 21, 24) && modo != 2) { prog.text = "Type the full phrase first (12–24 words)."; return@setOnClickListener }
+        prog.text = "Searching…"
+        hilo = Thread {
+            val cand: Sequence<List<String>>; val passes: List<String>
+            when (modo) {
+                0 -> { cand = sequenceOf(tipadas); passes = RecoveryAvanzada.passphrases(etPass.text.toString().split("\n"), variarMayusculas = true) }
+                1 -> { cand = RecoveryAvanzada.porOrden(tipadas, idx).asSequence(); passes = emptyList() }
+                else -> {
+                    val slots = palabras.map { val w = it.trim().lowercase(); if (w.isEmpty() || idx(w) < 0) null else w }
+                    val errata = HashMap<Int, String>(); palabras.forEachIndexed { i, w -> val t = w.trim().lowercase(); if (t.isNotEmpty() && idx(t) < 0) errata[i] = t }
+                    cand = RecoveryAvanzada.porErrata(slots, errata, dic, idx, tope = 20_000).asSequence(); passes = emptyList()
+                }
+            }
+            val h = try { RecoveryAvanzada.buscar(cand, passes, objetivo, derivar, cancelado = { Thread.currentThread().isInterrupted },
+                progreso = { n -> runOnUiThread { if (dlg.isShowing) prog.text = "Tried $n…" } }) } catch (e: Throwable) { null }
+            runOnUiThread {
+                if (!dlg.isShowing) return@runOnUiThread
+                if (h != null) {
+                    prog.text = "✓ Found. Saved to your wallets."
+                    try { MatchVault.guardarRecuperada(this, h.frase) } catch (e: Throwable) {}
+                } else prog.text = "No match. Check the address, or try another option."
+            }
+        }.apply { start() }
+    }
 }

@@ -25,6 +25,8 @@ class RecoveryEngine(private val context: Context) {
 
     // ── Cargar wordlist desde assets ──────────────────────────────────────────
     fun getWordlistSet(): Set<String> = wordlist?.toSet() ?: emptySet()
+    /** La lista BIP39 en su ORDEN oficial (para índices y checksum). */
+    fun listaOrdenada(): List<String> = wordlist?.toList() ?: emptyList()
 
     fun loadWordlist(): Boolean {
         return try {
