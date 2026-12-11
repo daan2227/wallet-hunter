@@ -39,6 +39,7 @@
 #include "jac_batch.h"
 #include "ec_ops.h"
 #include "milksad.h"   /* auditoría del RNG roto de bx (Milk Sad) */
+#include "semilla_dirigida.h"   /* escaneo de semilla débil dirigido por dirección */
 #include "entropia_debil.h"   /* auditoría de entropía degenerada (repetida/secuencial/entero) */
 #include "php_mtrand.h"       /* auditoría de carteras web hechas con mt_rand() de PHP */
 #include "kangaroo.h"
@@ -4181,6 +4182,59 @@ Java_com_hunter_btc_HunterEngine_milksadTotal(JNIEnv*, jobject){ return (jlong)g
 /* La semilla hallada (>=0), -1 si aún nada / terminó sin encontrarla. */
 extern "C" JNIEXPORT jlong JNICALL
 Java_com_hunter_btc_HunterEngine_milksadResultado(JNIEnv*, jobject){ return (jlong)g_ms_resultado.load(); }
+
+/* ── Escaneo de semilla débil DIRIGIDO POR DIRECCIÓN (semilla_dirigida.h) ──
+ * No bloqueante: lanza un hilo, Kotlin consulta corriendo/hechas/total y recoge el resultado. */
+static semdir::Estado g_sd;
+static std::atomic<bool> g_sd_corriendo(false);
+static std::string g_sd_res; static std::mutex g_sd_resmtx;
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_hunter_btc_HunterEngine_semilladirBuscar(JNIEnv *env, jobject, jstring jdirs, jint jnBytes, jint jmodo, jint jdepth, jlong jini, jlong jfin, jint jhilos) {
+    if (g_sd_corriendo.load()) return env->NewStringUTF("already running");
+    const char *d = jdirs ? env->GetStringUTFChars(jdirs, nullptr) : nullptr;
+    std::string all = d ? d : ""; if (d) env->ReleaseStringUTFChars(jdirs, d);
+    std::vector<semdir::Objetivo> objs; int noSop = 0;
+    size_t pos = 0;
+    while (pos <= all.size()) {
+        size_t nl = all.find('\n', pos); std::string line = all.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos);
+        pos = (nl == std::string::npos) ? all.size() + 1 : nl + 1;
+        // recorta espacios
+        size_t a = line.find_first_not_of(" \t\r"); if (a == std::string::npos) continue;
+        size_t b = line.find_last_not_of(" \t\r"); line = line.substr(a, b - a + 1);
+        if (line.empty()) continue;
+        uint8_t o25[25];
+        if (ad_b58check25(line.c_str(), o25)) { if (o25[0] == 0x00) { semdir::Objetivo o; o.purpose = 44; memcpy(o.h160, o25 + 1, 20); objs.push_back(o); } else noSop++; continue; }
+        uint8_t prog[40]; int plen = 0; int ver = ad_segwit(line.c_str(), -1, prog, &plen);
+        if (ver == 0 && plen == 20) { semdir::Objetivo o; o.purpose = 84; memcpy(o.h160, prog, 20); objs.push_back(o); } else noSop++;
+    }
+    if (objs.empty()) return env->NewStringUTF(noSop > 0 ? "only P2PKH (1...) and P2WPKH (bc1q...) are supported here" : "no valid address");
+    int nBytes = jnBytes, modo = jmodo ? 1 : 0, depth = jdepth < 1 ? 1 : (jdepth > 20 ? 20 : jdepth);
+    uint64_t ini = (uint64_t)jini, fin = (uint64_t)jfin; if (fin > 0x100000000ULL) fin = 0x100000000ULL;
+    if (ini >= fin) return env->NewStringUTF("empty range");
+    int hilos = jhilos > 0 ? jhilos : 1;
+    g_sd.cancel.store(false); g_sd.hechas.store(0); g_sd.hallado.store(false); g_sd.total = fin - ini; g_sd.seed = -1; g_sd.frase.clear();
+    { std::lock_guard<std::mutex> lk(g_sd_resmtx); g_sd_res.clear(); }
+    g_sd_corriendo.store(true);
+    auto objsp = std::make_shared<std::vector<semdir::Objetivo>>(std::move(objs));
+    std::thread([objsp, nBytes, modo, depth, ini, fin, hilos]{
+        bool ok = semdir::buscar(&g_sd, *objsp, nBytes, modo, depth, ini, fin, hilos);
+        std::lock_guard<std::mutex> lk(g_sd_resmtx);
+        if (ok) { char buf[64]; snprintf(buf, sizeof buf, "%lld|%d|%d|", (long long)g_sd.seed, g_sd.purpose, g_sd.indice); g_sd_res = std::string(buf) + g_sd.frase; }
+        g_sd_corriendo.store(false);
+    }).detach();
+    return env->NewStringUTF("");
+}
+extern "C" JNIEXPORT void JNICALL
+Java_com_hunter_btc_HunterEngine_semilladirDetener(JNIEnv*, jobject){ g_sd.cancel.store(true); }
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_hunter_btc_HunterEngine_semilladirCorriendo(JNIEnv*, jobject){ return g_sd_corriendo.load(); }
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_hunter_btc_HunterEngine_semilladirHechas(JNIEnv*, jobject){ return (jlong)g_sd.hechas.load(); }
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_hunter_btc_HunterEngine_semilladirTotal(JNIEnv*, jobject){ return (jlong)g_sd.total; }
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_hunter_btc_HunterEngine_semilladirResultado(JNIEnv *env, jobject){ std::lock_guard<std::mutex> lk(g_sd_resmtx); return env->NewStringUTF(g_sd_res.c_str()); }
 
 /* ── Trust Wallet 2022 (CVE-2023-31290): mismo MT que Milk Sad pero byte = rng()&0xFF (modo 1). Reutiliza
  * el MISMO estado global (sólo corre un barrido a la vez) y las mismas funciones de estado/Detener. */

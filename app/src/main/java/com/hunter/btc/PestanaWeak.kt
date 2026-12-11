@@ -1176,36 +1176,39 @@ object WeakController {
             addView(etDesde); addView(etHasta)
             addView(TextView(a).apply { text = "Only your own wallet. A full 2^32 sweep is slow here — use a time window, or the entropy tools in Tools."; textSize = AppTheme.SP_CAPTION; setTextColor(AppTheme.TXT_MUTED); setPadding(0, dp(10), 0, 0) })
         }
-        val cancel = java.util.concurrent.atomic.AtomicBoolean(false)
         val dlg = androidx.appcompat.app.AlertDialog.Builder(a).setTitle("Weak-RNG seed scan")
             .setView(ScrollView(a).apply { addView(cont) })
             .setPositiveButton("Scan", null).setNegativeButton("Close", null).create()
-        dlg.setOnDismissListener { cancel.set(true) }
+        dlg.setOnDismissListener { try { HunterEngine.semilladirDetener() } catch (e: Throwable) {} }
         dlg.show()
         dlg.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-            val objetivos = etDir.text.toString().split('\n').map { it.trim() }.filter { it.length > 20 }.toHashSet()
+            if (HunterEngine.semilladirCorriendo()) { HunterEngine.semilladirDetener(); aviso("Stopping…"); return@setOnClickListener }
+            val dirs = etDir.text.toString().split('\n').map { it.trim() }.filter { it.length > 20 }
             val desde = etDesde.text.toString().toLongOrNull() ?: 0L
             val hasta = etHasta.text.toString().toLongOrNull() ?: 0L
-            if (objetivos.isEmpty() || hasta <= desde) { aviso("Enter an address and a valid seed range."); return@setOnClickListener }
-            if (hasta - desde > 5_000_000L) { aviso("Range too wide for the on-device scan (max 5,000,000 seeds)."); return@setOnClickListener }
+            if (dirs.isEmpty() || hasta <= desde) { aviso("Enter an address and a valid seed range."); return@setOnClickListener }
             val nBytes = if (palabras == 24) 32 else 16; val mo = modo
-            aviso("Scanning ${hasta - desde} seeds…")
             val ctx = appCtx ?: return@setOnClickListener
-            Thread {
-                val der = SemillaDebil.Direcciones { frase ->
-                    val out = HashSet<String>()
-                    try { val o = org.json.JSONObject(HunterEngine.deriveWallet(frase, false)); o.keys().forEach { k -> o.optString(k).takeIf { it.length > 20 }?.let { out.add(it) } } } catch (e: Throwable) {}
-                    out
+            val hilos = maxOf(1, Runtime.getRuntime().availableProcessors() - 1)
+            val err = try { HunterEngine.semilladirBuscar(dirs.joinToString("\n"), nBytes, mo, 3, desde, hasta, hilos) }
+                catch (e: Throwable) { "engine error" }
+            if (err.isNotEmpty()) { aviso(err); return@setOnClickListener }
+            aviso("Scanning ${hasta - desde} seeds…")
+            val tick = object : Runnable { override fun run() {
+                if (!dlg.isShowing) return
+                if (HunterEngine.semilladirCorriendo()) {
+                    val he = HunterEngine.semilladirHechas(); val to = HunterEngine.semilladirTotal()
+                    aviso("Tried $he / $to seeds…"); h.postDelayed(this, 500)
+                } else {
+                    val r = HunterEngine.semilladirResultado()
+                    if (r.isNotEmpty()) {
+                        val p = r.split("|", limit = 4); val frase = p.getOrElse(3) { "" }
+                        if (frase.isNotEmpty()) { MatchVault.guardarRecuperada(ctx, frase)
+                            aviso("✓ Weak seed ${p[0]} (${if (mo == 1) "Trust" else "bx"}) found. Phrase saved to the vault.") }
+                    } else aviso("No weak seed in that range produced your address.")
                 }
-                val hall = try { SemillaDebil.buscar(desde, hasta, nBytes, mo, words, objetivos, der,
-                    cancelado = { cancel.get() }, progreso = { n -> h.post { if (act != null) aviso("Tried $n seeds…") } }) } catch (e: Throwable) { null }
-                h.post {
-                    if (hall != null) {
-                        MatchVault.guardarRecuperada(ctx, hall.frase)
-                        aviso("✓ Weak seed ${hall.seed} → ${hall.direccion}. Phrase saved to the vault.")
-                    } else if (!cancel.get()) aviso("No weak seed in that range produced your address.")
-                }
-            }.apply { isDaemon = true; start() }
+            } }
+            h.postDelayed(tick, 500)
         }
     }
 

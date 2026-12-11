@@ -127,6 +127,16 @@ object HunterEngine {
     external fun milksadTotal(): Long
     external fun milksadResultado(): Long
 
+    // ── Escaneo de semilla débil dirigido por dirección (semilla_dirigida.h) ──
+    /** Lanza el barrido (no bloquea). [dirs] = direcciones por líneas; [modo] 0 bx, 1 Trust. "" si arrancó. */
+    external fun semilladirBuscar(dirs: String, nBytes: Int, modo: Int, depth: Int, ini: Long, fin: Long, hilos: Int): String
+    external fun semilladirDetener()
+    external fun semilladirCorriendo(): Boolean
+    external fun semilladirHechas(): Long
+    external fun semilladirTotal(): Long
+    /** "" si nada; "seed|purpose|index|frase" si encontró. */
+    external fun semilladirResultado(): String
+
     // Auditoria Trust Wallet 2022 (CVE-2023-31290): mismo MT que Milk Sad, byte = rng()&0xFF. Comparte el
     // estado con las funciones milksad* de arriba (Detener/Corriendo/Hechas/Total/Resultado).
     external fun trustBuscar(entHex: String, ini: Long, fin: Long, hilos: Int): String
