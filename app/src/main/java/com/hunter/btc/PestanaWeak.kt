@@ -249,6 +249,10 @@ object WeakController {
             (layoutParams as LinearLayout.LayoutParams).topMargin = dp(8)
             setOnClickListener { dialogoBrainwallet() }
         })
+        root.addView(Ui.ghost(a, "Weak-RNG seed scan…", AppTheme.TXT_PRI).apply {
+            (layoutParams as LinearLayout.LayoutParams).topMargin = dp(8)
+            setOnClickListener { dialogoSemillaDebil() }
+        })
         val vCargadas = TextView(a).apply {
             textSize = AppTheme.SP_CAPTION; setTextColor(AppTheme.ACCENT)
             typeface = AppTheme.medium(context); visibility = android.view.View.GONE
@@ -1145,6 +1149,67 @@ object WeakController {
 
     /** Deriva las claves públicas de un xpub y las añade a la lista a auditar. */
     /**
+     * Escaneo de semillas de RNG débil DIRIGIDO POR DIRECCIÓN (Milk Sad / Trust Wallet).
+     * Solo pides tu dirección: por cada semilla se arma la frase BIP39 y se deriva; si
+     * coincide, la semilla era débil y la frase se guarda en el baúl.
+     */
+    private fun dialogoSemillaDebil() {
+        val a = act ?: return
+        val words = try { a.applicationContext.assets.open("bip39_english.txt").bufferedReader().readLines().filter { it.isNotBlank() } } catch (e: Throwable) { emptyList() }
+        if (words.size != 2048) { aviso("BIP39 word list not available."); return }
+        fun campo(hint: String, ini: String, numero: Boolean) = EditText(a).apply {
+            this.hint = hint; setText(ini); if (numero) inputType = android.text.InputType.TYPE_CLASS_NUMBER else { setHorizontallyScrolling(false); maxLines = 6; minLines = 3 }
+            textSize = AppTheme.SP_CAPTION; typeface = AppTheme.mono(context); setTextColor(AppTheme.TXT_PRI); setHintTextColor(AppTheme.TXT_MUTED)
+        }
+        val etDir = campo("Your addresses, one per line", "", false)
+        val ahora = System.currentTimeMillis() / 1000
+        val etDesde = campo("From seed (e.g. Unix time)", (ahora - 86400).toString(), true)
+        val etHasta = campo("To seed", ahora.toString(), true)
+        var palabras = 12; var modo = 0
+        val cont = LinearLayout(a).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(10), dp(20), dp(4))
+            addView(TextView(a).apply { text = "Target addresses"; textSize = AppTheme.SP_CAPTION; setTextColor(AppTheme.TXT_SEC); setPadding(0, dp(4), 0, dp(4)) })
+            addView(etDir)
+            addView(Ui.subpestanas(a, listOf("12 words", "24 words"), 0) { palabras = if (it == 0) 12 else 24 })
+            addView(Ui.subpestanas(a, listOf("bx / libbitcoin", "Trust Wallet"), 0) { modo = it })
+            addView(TextView(a).apply { text = "Seed range (bx often used the Unix time of creation; a day ≈ 86,400 seeds)"; textSize = AppTheme.SP_CAPTION; setTextColor(AppTheme.TXT_SEC); setPadding(0, dp(10), 0, dp(4)) })
+            addView(etDesde); addView(etHasta)
+            addView(TextView(a).apply { text = "Only your own wallet. A full 2^32 sweep is slow here — use a time window, or the entropy tools in Tools."; textSize = AppTheme.SP_CAPTION; setTextColor(AppTheme.TXT_MUTED); setPadding(0, dp(10), 0, 0) })
+        }
+        val cancel = java.util.concurrent.atomic.AtomicBoolean(false)
+        val dlg = androidx.appcompat.app.AlertDialog.Builder(a).setTitle("Weak-RNG seed scan")
+            .setView(ScrollView(a).apply { addView(cont) })
+            .setPositiveButton("Scan", null).setNegativeButton("Close", null).create()
+        dlg.setOnDismissListener { cancel.set(true) }
+        dlg.show()
+        dlg.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val objetivos = etDir.text.toString().split('\n').map { it.trim() }.filter { it.length > 20 }.toHashSet()
+            val desde = etDesde.text.toString().toLongOrNull() ?: 0L
+            val hasta = etHasta.text.toString().toLongOrNull() ?: 0L
+            if (objetivos.isEmpty() || hasta <= desde) { aviso("Enter an address and a valid seed range."); return@setOnClickListener }
+            if (hasta - desde > 5_000_000L) { aviso("Range too wide for the on-device scan (max 5,000,000 seeds)."); return@setOnClickListener }
+            val nBytes = if (palabras == 24) 32 else 16; val mo = modo
+            aviso("Scanning ${hasta - desde} seeds…")
+            val ctx = appCtx ?: return@setOnClickListener
+            Thread {
+                val der = SemillaDebil.Direcciones { frase ->
+                    val out = HashSet<String>()
+                    try { val o = org.json.JSONObject(HunterEngine.deriveWallet(frase, false)); o.keys().forEach { k -> o.optString(k).takeIf { it.length > 20 }?.let { out.add(it) } } } catch (e: Throwable) {}
+                    out
+                }
+                val hall = try { SemillaDebil.buscar(desde, hasta, nBytes, mo, words, objetivos, der,
+                    cancelado = { cancel.get() }, progreso = { n -> h.post { if (act != null) aviso("Tried $n seeds…") } }) } catch (e: Throwable) { null }
+                h.post {
+                    if (hall != null) {
+                        MatchVault.guardarRecuperada(ctx, hall.frase)
+                        aviso("✓ Weak seed ${hall.seed} → ${hall.direccion}. Phrase saved to the vault.")
+                    } else if (!cancel.get()) aviso("No weak seed in that range produced your address.")
+                }
+            }.apply { isDaemon = true; start() }
+        }
+    }
+
+    /**
      * Comprueba brainwallets: para cada frase prueba la clave SHA-256(frase) y mira si
      * alguna de sus direcciones está en la lista de direcciones objetivo. Para auditar
      * TUS propias brainwallets. La frase que acierte se guarda en el baúl.
@@ -1164,7 +1229,7 @@ object WeakController {
             addView(etDir)
             addView(TextView(a).apply { text = "Passphrases"; textSize = AppTheme.SP_CAPTION; setTextColor(AppTheme.TXT_SEC); setPadding(0, dp(12), 0, dp(4)) })
             addView(etFrases)
-            addView(TextView(a).apply { text = "Private key = SHA-256 of the phrase. For auditing your own brainwallets."
+            addView(TextView(a).apply { text = "Tries several key schemes per phrase (SHA-256, double, ×16). For auditing your own brainwallets."
                 textSize = AppTheme.SP_CAPTION; setTextColor(AppTheme.TXT_MUTED); setPadding(0, dp(10), 0, 0) })
         }
         androidx.appcompat.app.AlertDialog.Builder(a)
@@ -1186,8 +1251,8 @@ object WeakController {
                         progreso = { n -> h.post { if (act != null) aviso("Tried $n…") } }) } catch (e: Throwable) { null }
                     h.post {
                         if (hall != null) {
-                            MatchVault.guardarClave(ctx, hall.privHex, "brainwallet", "BRAINWALLET phrase match")
-                            aviso("✓ Brainwallet found for \"${hall.frase}\" → ${hall.direccion}. Saved to the vault.")
+                            MatchVault.guardarClave(ctx, hall.privHex, "brainwallet", "BRAINWALLET ${hall.esquema.etiqueta} match")
+                            aviso("✓ Brainwallet (${hall.esquema.etiqueta}) for \"${hall.frase}\" → ${hall.direccion}. Saved to the vault.")
                         } else aviso("No brainwallet matched those addresses.")
                     }
                 }.apply { isDaemon = true; start() }
