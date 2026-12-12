@@ -16,7 +16,7 @@ class BotAprendizajeTest {
     @Test fun malRendimientoSubeElUmbral() {
         val cierres = List(10) { c(it % 2 == 0, -2.0) } + List(2) { c(true, 1.0) }
         val a = BotAprendizaje.ajustar(cierres, 60)
-        assertEquals(75, a.umbralMin)
+        assertEquals(85, a.umbralMin)   // win rate bajo (+15) y además neto negativo por comisiones (+10)
     }
 
     @Test fun buenRendimientoBajaElUmbral() {
@@ -50,5 +50,12 @@ class BotAprendizajeTest {
                       List(5) { BotAprendizaje.Cierre(true, 2.0, 10 * 3600L) }   // 10:00 ganando
         val malas = BotAprendizaje.horasMalas(cierres)
         assertTrue(3 in malas); assertTrue(10 !in malas)
+    }
+
+    @Test fun expectativaNegativaSubeAunqueAcierteMitad() {
+        // 6 ganan +0.2 (break-even tras comisiones), 6 pierden -1.3 → 50% aciertos pero neto < 0
+        val cierres = List(6) { c(true, 0.2) } + List(6) { c(false, -1.3) }
+        val a = BotAprendizaje.ajustar(cierres, 60)
+        assertEquals(70, a.umbralMin)   // 50% no toca por tasa, pero neto ≤ 0 → +10
     }
 }

@@ -25,6 +25,7 @@ object BotAprendizaje {
 
         val gan = rec.count { it.pnl > 0 }
         val tasa = gan * 100 / rec.size
+        val neto = rec.sumOf { it.pnl }               // resultado neto reciente (ya con comisiones)
         var umbral = base
         val notas = ArrayList<String>()
         when {
@@ -32,6 +33,8 @@ object BotAprendizaje {
             tasa > 60 -> { umbral = (base - 8).coerceAtLeast(40); notas.add("win rate ${tasa}% good → ($umbral%)") }
             else -> notas.add("win rate ${tasa}%")
         }
+        // expectativa: aunque acierte ~50%, si pierde dinero neto (comisiones) hay que ser más exigente
+        if (neto <= 0) { umbral = (umbral + 10).coerceAtMost(95); notas.add("net ${"%+.1f".format(neto)} ≤ 0 (fees) → stricter ($umbral%)") }
 
         fun pausa(largo: Boolean): Boolean {
             val lado = rec.filter { it.largo == largo }

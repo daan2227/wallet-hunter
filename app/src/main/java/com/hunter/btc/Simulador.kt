@@ -657,8 +657,8 @@ class Simulador {
         val tp = if (objetivo > 0 && (if (largo) objetivo > precio else objetivo < precio)) objetivo else 0.0
         // coste de funding + comisiones: si el objetivo no lo cubre con holgura, no vale la pena entrar
         val costeRel = 2 * COM_TAKER + Math.abs(tasaFunding[b.clave] ?: FUNDING)
-        if (tp > 0 && Math.abs(tp - precio) / precio < 2 * costeRel) {
-            eventos.add("AI bot ${b.simbolo}: target too small vs fees+funding (${"%.2f".format(2 * costeRel * 100)}%) — skipped"); return true }
+        if (tp > 0 && Math.abs(tp - precio) / precio < 2.5 * costeRel) {
+            eventos.add("AI bot ${b.simbolo}: target too small vs fees+funding (${"%.2f".format(2.5 * costeRel * 100)}%) — skipped"); return true }
         var x = apalPlan.coerceIn(1, b.apalMax)
         // el stop tiene que quedar antes de la liquidación
         while (x > 1 && sl > 0 && (if (largo) sl <= liquidacionDe(precio, x, true) else sl >= liquidacionDe(precio, x, false))) x--
