@@ -488,6 +488,9 @@ class PanelTrading(private val act: MainActivity, private val activo: () -> Merc
                 val pausas = listOfNotNull(if (!aj.permitirLargo) "longs paused" else null, if (!aj.permitirCorto) "shorts paused" else null).joinToString(", ")
                 addView(dato("Learning", "min confidence ${aj.umbralMin}%" + if (pausas.isNotEmpty()) " · $pausas" else "",
                     if (pausas.isNotEmpty()) DexTema.WARN else DexTema.TXT2))
+                val m = BotIA.modelo
+                addView(dato("AI model", if (m.n < ModeloIA.MIN_ENTRENADO) "warming up · ${m.n}/${ModeloIA.MIN_ENTRENADO} trades" else "active · trained on ${m.n} trades",
+                    if (m.n < ModeloIA.MIN_ENTRENADO) DexTema.TXT2 else DexTema.UP))
             }
         } else if (b.tipo == "FGRID") {
             val v = px?.let { b.valorFGrid(it) }; val pnl = (v ?: b.inversion) - b.inversion
@@ -1267,7 +1270,7 @@ class PanelTrading(private val act: MainActivity, private val activo: () -> Merc
         if (trabajos.isEmpty()) return
         vigilando = true
         val tareasIA = BotIA.tareas(sim, ahora)
-        if (tareasIA.isNotEmpty()) BotIA.pesos = PesosFactores.cargar(act.applicationContext)
+        if (tareasIA.isNotEmpty()) { BotIA.pesos = PesosFactores.cargar(act.applicationContext); BotIA.modelo = ModeloIA.cargar(act.applicationContext) }
         Thread {
             val senales = try { BotIA.calcular(tareasIA) } catch (e: Throwable) { emptyList() }
             val res = trabajos.map { (a, desde) ->
@@ -1282,7 +1285,7 @@ class PanelTrading(private val act: MainActivity, private val activo: () -> Merc
                     cambio = sim.procesarVelas(a.clave, v, System.currentTimeMillis() / 1000) or cambio
                 }
                 cambio = BotIA.aplicar(sim, senales) or cambio
-                if (senales.isNotEmpty()) PesosFactores.guardar(act.applicationContext, BotIA.pesos)
+                if (senales.isNotEmpty()) { PesosFactores.guardar(act.applicationContext, BotIA.pesos); ModeloIA.guardar(act.applicationContext, BotIA.modelo) }
                 notificar(); guardar(); if (vista.isAttachedToWindow) refrescar()
             }
         }.start()

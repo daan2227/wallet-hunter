@@ -82,8 +82,10 @@ object BotIA {
     const val ENFRIAR_SEG = 20 * 60L
     /** Pesos de factores (familia → peso); los cargan/guardan los que llaman desde prefs. */
     @Volatile var pesos: MutableMap<String, Double> = HashMap()
+    /** Modelo entrenable (regresión logística); lo cargan/guardan los que llaman. */
+    @Volatile var modelo = ModeloIA.Pesos()
     /** Factores de la última entrada abierta por cada bot, para actualizar los pesos al cerrar. */
-    private val entradaFactores = HashMap<Long, List<Pair<String, Double>>>()
+    private val entradaFactores = HashMap<Long, Pair<List<Pair<String, Double>>, Int>>()   // bot id -> (factores, dir)
 
     fun aplicar(sim: Simulador, senales: List<Senal>): Boolean {
         var cambio = false
@@ -92,11 +94,16 @@ object BotIA {
             val bot = sim.bots.firstOrNull { it.id == s.id && it.tipo == "IA" }
             // aprendizaje de pesos: si la posición de una entrada registrada ya se cerró, actualiza con su resultado
             if (bot != null && bot.posId == 0L && entradaFactores.containsKey(bot.id)) {
-                val fac = entradaFactores.remove(bot.id)!!
+                val (fac, dEntrada) = entradaFactores.remove(bot.id)!!
                 BotAprendizaje.cierresDe(sim.historial, bot.simbolo, bot.creado).lastOrNull()?.let {
-                    pesos = PesosFactores.actualizar(pesos, fac, it.pnl > 0).toMutableMap() }
+                    val gano = it.pnl > 0
+                    pesos = PesosFactores.actualizar(pesos, fac, gano).toMutableMap()
+                    ModeloIA.entrenar(modelo, ModeloIA.rasgos(fac, dEntrada), gano)   // un paso de descenso de gradiente
+                }
             }
             var dir = s.dir; var conf = s.confianza
+            if (bot != null && dir != 0 && s.factores.isNotEmpty())
+                conf = ModeloIA.confianzaAjustada(modelo, ModeloIA.rasgos(s.factores, dir), conf)   // reglas + modelo aprendido
             if (bot != null && dir != 0) {
                 val cierres = BotAprendizaje.cierresDe(sim.historial, bot.simbolo, bot.creado)
                 val aj = BotAprendizaje.ajustar(cierres, bot.umbral)
@@ -114,7 +121,7 @@ object BotIA {
             cambio = sim.senalIA(s.id, dir, conf, s.stop, s.objetivo, s.apal, precio, s.velaT, salir = s.salir) or cambio
             // registra los factores de la entrada recién abierta (para aprender al cerrarla)
             if (bot != null && dir != 0 && bot.posId != 0L && s.factores.isNotEmpty() && !entradaFactores.containsKey(bot.id))
-                entradaFactores[bot.id] = s.factores
+                entradaFactores[bot.id] = s.factores to dir
         }
         return cambio
     }
