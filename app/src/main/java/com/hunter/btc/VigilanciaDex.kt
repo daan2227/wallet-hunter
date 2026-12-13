@@ -53,7 +53,7 @@ object VigilanciaDex {
             val tareas = BotIA.tareas(sim, ahora)
             if (tareas.isNotEmpty()) {
                 BotIA.pesos = PesosFactores.cargar(ctx); BotIA.modelo = ModeloIA.cargar(ctx)
-                BotIA.aplicar(sim, BotIA.calcular(tareas))
+                BotIA.aplicar(sim, BotIA.calcular(tareas, ctx))
                 PesosFactores.guardar(ctx, BotIA.pesos); ModeloIA.guardar(ctx, BotIA.modelo)
             }
         } catch (e: Exception) { }

@@ -491,6 +491,15 @@ class PanelTrading(private val act: MainActivity, private val activo: () -> Merc
                 val m = BotIA.modelo
                 addView(dato("AI model", if (m.n < ModeloIA.MIN_ENTRENADO) "warming up · ${m.n}/${ModeloIA.MIN_ENTRENADO} trades" else "active · trained on ${m.n} trades",
                     if (m.n < ModeloIA.MIN_ENTRENADO) DexTema.TXT2 else DexTema.UP))
+                val cop = CopilotoIA.modo(act.applicationContext); val reg = BotIA.regimenes[b.id]
+                val copVal = when (cop) {
+                    CopilotoIA.Modo.OFF -> "off · tap to let Claude help"
+                    CopilotoIA.Modo.SUPERVISOR -> "supervisor" + (reg?.razon?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: "")
+                    CopilotoIA.Modo.FULL -> (if (BotIA.esScalp(b.iv) || b.modo.isNotEmpty()) "supervising" else "deciding trades") +
+                        (reg?.razon?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: "")
+                }
+                addView(dato("Claude co-pilot", copVal, if (cop == CopilotoIA.Modo.OFF) DexTema.TXT2 else DexTema.LINK).apply {
+                    isClickable = true; foreground = Ui.toque(); setOnClickListener { copilotoDialogo() } })
             }
         } else if (b.tipo == "FGRID") {
             val v = px?.let { b.valorFGrid(it) }; val pnl = (v ?: b.inversion) - b.inversion
@@ -1263,6 +1272,43 @@ class PanelTrading(private val act: MainActivity, private val activo: () -> Merc
      * última revisión: así un TP, SL, liquidación u orden límite que ocurrió con la
      * app cerrada o mirando otro activo se aplica con su precio y hora reales.
      */
+    /** Selector del co-piloto de Claude (off / supervisor / full) con gestión de la clave de API. */
+    private fun copilotoDialogo() {
+        val ctx = act.applicationContext
+        val tieneClave = ClaudeIA.tieneClave(ctx)
+        val opciones = arrayOf(
+            "Off — local engine only",
+            "Supervisor — Claude sets bias, risk and pauses",
+            "Full — Claude also decides futures trades (≈ \$0.05 per closed candle)")
+        val actual = CopilotoIA.modo(ctx).ordinal
+        fun fijar(m: CopilotoIA.Modo) {
+            if (m != CopilotoIA.Modo.OFF && !ClaudeIA.tieneClave(ctx)) pedirClaveCop { CopilotoIA.guardarModo(ctx, m); refrescar() }
+            else { CopilotoIA.guardarModo(ctx, m); refrescar() }
+        }
+        val caja = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(4), dp(16), 0)
+            addView(texto(13f, DexTema.TXT2).apply { setLineSpacing(0f, 1.3f)
+                text = "Claude works on top of the local engine with your own API key (through Tor if it's on). It only sees the pair's analysis and this bot's record — nothing from your wallet. Virtual money (VUSD). Not financial advice." })
+            if (tieneClave) addView(texto(12f, DexTema.TXT2).apply { setPadding(0, dp(8), 0, 0); text = "API key saved." }) }
+        val dlg = DexTema.dialogo(act).setTitle("Claude co-pilot")
+            .setSingleChoiceItems(opciones, actual) { d, w -> d.dismiss(); fijar(CopilotoIA.Modo.values()[w]) }
+            .setView(caja)
+            .setNeutralButton(if (tieneClave) "Change API key" else "Add API key") { _, _ -> pedirClaveCop { } }
+            .setNegativeButton("Close", null)
+        if (tieneClave) dlg.setPositiveButton("Remove API key") { _, _ -> ClaudeIA.guardarClave(ctx, null); CopilotoIA.guardarModo(ctx, CopilotoIA.Modo.OFF); refrescar() }
+        dlg.show()
+    }
+
+    private fun pedirClaveCop(despues: () -> Unit) {
+        val ctx = act.applicationContext
+        val et = DexTema.campo(act, "sk-ant-…", true).apply { inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD }
+        DexTema.dialogo(act).setTitle("Claude API key")
+            .setView(LinearLayout(act).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0); addView(et)
+                addView(texto(12f, DexTema.TXT2).apply { setPadding(0, dp(8), 0, 0); setLineSpacing(0f, 1.3f)
+                    text = "Create a key at console.anthropic.com (pay per use). Stored encrypted with the Android Keystore and only sent to api.anthropic.com. The co-pilot calls Claude at most once every ~45 min to supervise, plus once per closed candle for full futures decisions." }) })
+            .setPositiveButton("Save") { _, _ -> ClaudeIA.guardarClave(ctx, et.text.toString()); if (ClaudeIA.tieneClave(ctx)) despues() }
+            .setNegativeButton("Cancel", null).show()
+    }
+
     fun vigilar() {
         if (vigilando) return
         val ahora = System.currentTimeMillis() / 1000
@@ -1272,7 +1318,7 @@ class PanelTrading(private val act: MainActivity, private val activo: () -> Merc
         val tareasIA = BotIA.tareas(sim, ahora)
         if (tareasIA.isNotEmpty()) { BotIA.pesos = PesosFactores.cargar(act.applicationContext); BotIA.modelo = ModeloIA.cargar(act.applicationContext) }
         Thread {
-            val senales = try { BotIA.calcular(tareasIA) } catch (e: Throwable) { emptyList() }
+            val senales = try { BotIA.calcular(tareasIA, act.applicationContext) } catch (e: Throwable) { emptyList() }
             val res = trabajos.map { (a, desde) ->
                 val n = ((ahora - desde) / 60 + 3).toInt().coerceIn(3, 1000)
                 Triple(a, desde, try { Mercado.velas(a, "1m", n) } catch (e: Throwable) { emptyList() })

@@ -100,4 +100,33 @@ Write in the language given in the user message."""
         } catch (e: AnthropicIoException) { throw IllegalStateException("Could not reach the Claude API (network or Tor)")
         } finally { try { cliente.close() } catch (e: Exception) { } }
     }
+
+    /**
+     * Llamada corta y barata (hilo de fondo) para el co-piloto del bot: esfuerzo bajo,
+     * pocos tokens. Devuelve el texto crudo (el que llama lo interpreta) o lanza.
+     */
+    fun responder(ctx: Context, sistema: String, usuario: String, maxTokens: Long = 700): String {
+        val clave = leerClave(ctx) ?: throw IllegalStateException("Add your Claude API key first")
+        val cliente = AnthropicOkHttpClient.builder()
+            .apiKey(clave)
+            .proxy(RedPrivada.proxy())
+            .timeout(java.time.Duration.ofSeconds(90))
+            .maxRetries(1)
+            .build()
+        try {
+            val params = MessageCreateParams.builder()
+                .model(MODELO)
+                .maxTokens(maxTokens)
+                .system(sistema)
+                .addUserMessage(usuario)
+                .outputConfig(BetaOutputConfig.builder().effort(BetaOutputConfig.Effort.LOW).build())
+                .fallbacksDefault()
+                .addBeta("server-side-fallback-2026-07-01")
+                .build()
+            val r = cliente.beta().messages().create(params)
+            if (r.stopReason().map { it == BetaStopReason.REFUSAL }.orElse(false))
+                throw IllegalStateException("Claude declined the request")
+            return r.content().mapNotNull { b -> b.text().map { it.text() }.orElse(null) }.joinToString("\n").trim()
+        } finally { try { cliente.close() } catch (e: Exception) { } }
+    }
 }
