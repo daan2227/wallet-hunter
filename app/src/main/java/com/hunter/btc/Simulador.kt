@@ -1165,6 +1165,18 @@ class Simulador {
     }
     init { reiniciar() }
 
+    /**
+     * Borra el historial de operaciones y las estadísticas, dejando los saldos, las
+     * posiciones y órdenes abiertas y los bots en marcha tal como están (solo se
+     * ponen a cero los contadores que muestran los bots, para que cuadren con el
+     * historial vacío). El registro de movimientos de cuenta (depósitos/traspasos,
+     * que explican el saldo) no se toca. El aprendizaje del bot IA parte de cero.
+     */
+    fun limpiarHistorial() {
+        historial.clear()
+        for (b in bots) { b.beneficio = 0.0; b.operaciones = 0; b.ganadas = 0 }
+    }
+
     // ── Estadísticas ──
     class Stats(val operaciones: Int, val ganadoras: Int, val pnl: Double, val comisiones: Double, val mejor: Double, val peor: Double)
     fun cerradas() = historial.filter { it.salida > 0 }

@@ -627,8 +627,25 @@ class PanelTrading(private val act: MainActivity, private val activo: () -> Merc
         fun modoIA() { tvModoIA.text = if (estIA.isNotEmpty()) "Strategy mode: ${Backtest.Estrategia.valueOf(estIA).nombre} with default settings (test it first in Backtest). Enters on the signal with a stop at 2 ATR and a target at 3 ATR; closes on the strategy's exit signal or flips on the opposite one."
             else if (BotIA.esScalp(ivIA)) "Scalping mode: EMA 9/21, session VWAP, 3-candle momentum and order-book imbalance; stop 1.2 ATR, target 1.5× the stop, stop moves to break-even at +1R. Decides every 20 s while the DEx is open."
             else "Swing mode: full on-device chart engine (trend, structure, RSI, MACD, patterns, levels)." }
-        pIA.addView(DexTema.pestanas(act, listOf("1m" to null, "5m" to null, "15m" to null, "1h" to null, "4h" to null, "1d" to null), 3, padH = 10f) { k ->
-            ivIA = listOf("1m", "5m", "15m", "1h", "4h", "1d")[k]; modoIA() })
+        val tabsIv = DexTema.pestanas(act, listOf("1m" to null, "5m" to null, "15m" to null, "1h" to null, "4h" to null, "1d" to null), 3, padH = 10f) { k ->
+            ivIA = listOf("1m", "5m", "15m", "1h", "4h", "1d")[k]; modoIA() }
+        // presets: un toque fija temporalidad + apalancamiento + confianza para la gente que no quiere afinar
+        fun presetIA(tfIdx: Int, lev: Int, conf: Int) {
+            estIA = ""; tvEstIA.text = "Engine: on-device AI ▾"; etUmIA.isEnabled = true
+            (tabsIv.getChildAt(tfIdx) as? TextView)?.performClick()
+            etApIA.setText(lev.toString()); etUmIA.setText(conf.toString())
+        }
+        fun chipPreset(t: String, f: () -> Unit) = botonPeq(t, DexTema.TXT, f).apply {
+            maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; gravity = Gravity.CENTER; minHeight = dp(44)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f) }
+        pIA.addView(texto(AppTheme.SP_MICRO, DexTema.TXT2).apply { text = "Quick presets — pick one, then fine-tune below"; setPadding(0, dp(2), 0, dp(2)) })
+        pIA.addView(LinearLayout(act).apply { orientation = LinearLayout.HORIZONTAL
+            addView(chipPreset("Conservative") { presetIA(4, 2, 70) })
+            addView(View(act), LinearLayout.LayoutParams(dp(8), 1))
+            addView(chipPreset("Balanced") { presetIA(3, 3, 60) })
+            addView(View(act), LinearLayout.LayoutParams(dp(8), 1))
+            addView(chipPreset("Aggressive") { presetIA(2, 5, 50) }) })
+        pIA.addView(tabsIv)
         tvEstIA.setOnClickListener { val pm = androidx.appcompat.widget.PopupMenu(act, tvEstIA)
             pm.menu.add(0, 0, 0, "On-device AI engine")
             Backtest.Estrategia.values().forEachIndexed { k, e -> pm.menu.add(0, k + 1, k + 1, e.nombre) }
@@ -1413,6 +1430,7 @@ class PanelTrading(private val act: MainActivity, private val activo: () -> Merc
 
     private fun abrirHistorial() {
         val st = sim.stats()
+        var dlgStats: android.app.Dialog? = null
         val caja = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(4), dp(20), dp(12)) }
         fun sec(t: String) = caja.addView(texto(AppTheme.SP_MICRO, DexTema.TXT2, true).apply { text = t.uppercase(); letterSpacing = 0.08f; setPadding(0, dp(14), 0, dp(4)) })
         sec("Account")
@@ -1432,6 +1450,10 @@ class PanelTrading(private val act: MainActivity, private val activo: () -> Merc
                     .apply { (layoutParams as LinearLayout.LayoutParams).marginStart = 0 })
                 addView(botonPeq("Backup", DexTema.TXT) { Diario.compartir(act, "dex-backup-$hoy.json", "application/json", sim.aJson()) })
                 addView(botonPeq("Restore", DexTema.TXT) { restaurarCopia() })
+                addView(botonPeq("Clear history", DexTema.DOWN) {
+                    confirmar("Clear trade history",
+                        "Deletes all closed and open trade records and resets stats. Your VUSD balances, open positions, orders and running bots stay as they are (bot counters reset to zero). This cannot be undone — export CSV or Backup first if you want to keep it.",
+                        "Clear") { sim.limpiarHistorial(); guardar(); refrescar(); dlgStats?.dismiss(); aviso("Trade history cleared") } })
             }) })
         sec("Closed trades")
         val mt = Diario.metricas(sim.historial)
@@ -1487,7 +1509,7 @@ class PanelTrading(private val act: MainActivity, private val activo: () -> Merc
             })
             addView(texto(AppTheme.SP_CAPTION, if (m.importe >= 0) DexTema.UP else DexTema.DOWN, true).apply { text = signo(m.importe) })
         })
-        DexTema.dialogo(act).setTitle("Test exchange · VUSD")
+        dlgStats = DexTema.dialogo(act).setTitle("Test exchange · VUSD")
             .setView(ScrollView(act).apply { addView(caja) })
             .setPositiveButton("Close", null)
             .setNeutralButton("Reset account") { _, _ ->
