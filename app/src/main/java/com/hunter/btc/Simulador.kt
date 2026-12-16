@@ -150,6 +150,9 @@ class Simulador {
         const val COM_SPOT = 0.001
         const val COM_TAKER = 0.0005
         const val COM_MAKER = 0.0002
+        /** R mínima del bot IA como múltiplo del coste ida y vuelta (comisiones + funding): el stop no puede
+         *  quedar tan pegado que las comisiones se coman una fracción grande del riesgo. 8× ≈ 0.8–1 % del precio. */
+        const val MIN_R_COM = 8.0
         const val MANT = 0.005
         const val FUNDING = 0.0001
         const val FUNDING_SEG = 8 * 3600L
@@ -653,16 +656,29 @@ class Simulador {
         if (!hedge && posiciones.any { it.clave == b.clave }) { eventos.add("AI bot ${b.simbolo}: you have a position on this pair, signal skipped"); return true }
         val margen = margenPorConfianza(b.importe, confianza, b.umbral).coerceAtMost(fut / (1 + b.apalMax * COM_TAKER)).coerceAtLeast(MIN_ORDEN / b.apalMax)
         if (fut + 1e-9 < margen * (1 + b.apalMax * COM_TAKER)) { eventos.add("AI bot ${b.simbolo}: not enough $MONEDA in Futures, signal skipped"); return true }
-        val sl = if (stop > 0 && (if (largo) stop < precio else stop > precio)) stop else 0.0
-        val tp = if (objetivo > 0 && (if (largo) objetivo > precio else objetivo < precio)) objetivo else 0.0
-        // coste de funding + comisiones: si el objetivo no lo cubre con holgura, no vale la pena entrar
+        var sl = if (stop > 0 && (if (largo) stop < precio else stop > precio)) stop else 0.0
+        var tp = if (objetivo > 0 && (if (largo) objetivo > precio else objetivo < precio)) objetivo else 0.0
         val costeRel = 2 * COM_TAKER + Math.abs(tasaFunding[b.clave] ?: FUNDING)
+        // R mínima frente a comisiones: si el stop queda más estrecho que MIN_R_COM×(coste ida y vuelta),
+        // ensancha stop y objetivo a la vez (conserva el R:R del plan) y reduce el tamaño para que el riesgo
+        // en VUSD sea parecido. Así las comisiones dejan de comerse una fracción grande de cada R.
+        var margenAj = margen
+        if (sl > 0) {
+            val dStop = Math.abs(precio - sl); val dMin = precio * MIN_R_COM * costeRel
+            if (dStop > 1e-9 && dStop < dMin) {
+                val g = dMin / dStop
+                if (tp > 0) { val dTp = Math.abs(tp - precio); tp = if (largo) precio + dTp * g else precio - dTp * g }
+                sl = if (largo) precio - dMin else precio + dMin
+                margenAj = (margen / g).coerceAtLeast(MIN_ORDEN / b.apalMax)
+            }
+        }
+        // coste de funding + comisiones: si el objetivo no lo cubre con holgura, no vale la pena entrar
         if (tp > 0 && Math.abs(tp - precio) / precio < 2.5 * costeRel) {
             eventos.add("AI bot ${b.simbolo}: target too small vs fees+funding (${"%.2f".format(2.5 * costeRel * 100)}%) — skipped"); return true }
         var x = apalPlan.coerceIn(1, b.apalMax)
         // el stop tiene que quedar antes de la liquidación
         while (x > 1 && sl > 0 && (if (largo) sl <= liquidacionDe(precio, x, true) else sl >= liquidacionDe(precio, x, false))) x--
-        val err = abrirFuturo(b.clave, b.activo, b.simbolo, largo, margen, x, precio, tp, sl, t = t)
+        val err = abrirFuturo(b.clave, b.activo, b.simbolo, largo, margenAj, x, precio, tp, sl, t = t)
         if (err != null) { eventos.add("AI bot ${b.simbolo}: $err"); return true }
         b.posId = posiciones.lastOrNull { it.clave == b.clave && it.long == largo }?.id ?: 0
         // plan de salida del bot: parciales (TP1 +1R 50%, TP2 +2R 30%), break-even al TP1 y trailing ~1R
