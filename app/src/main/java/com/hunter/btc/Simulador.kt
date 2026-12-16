@@ -681,13 +681,15 @@ class Simulador {
         val err = abrirFuturo(b.clave, b.activo, b.simbolo, largo, margenAj, x, precio, tp, sl, t = t)
         if (err != null) { eventos.add("AI bot ${b.simbolo}: $err"); return true }
         b.posId = posiciones.lastOrNull { it.clave == b.clave && it.long == largo }?.id ?: 0
-        // plan de salida del bot: parciales (TP1 +1R 50%, TP2 +2R 30%), break-even al TP1 y trailing ~1R
+        // plan de salida del bot: deja correr las ganancias. Parcial pequeño en TP1 (+1R 30%) para asegurar
+        // algo y pasar a break-even, otro en TP2 (+2,5R 25%), y el 45% restante corre con el trailing (~1R
+        // del máximo). Así los ganadores grandes compensan a los perdedores de tamaño completo.
         posiciones.firstOrNull { it.id == b.posId }?.let { p ->
             if (sl > 0) {
                 val r = Math.abs(precio - sl); val dd = if (largo) 1 else -1
                 p.escalones.clear()
-                p.escalones.add(doubleArrayOf(precio + dd * r, p.qty * 0.5))
-                p.escalones.add(doubleArrayOf(precio + dd * 2 * r, p.qty * 0.3))
+                p.escalones.add(doubleArrayOf(precio + dd * r, p.qty * 0.3))
+                p.escalones.add(doubleArrayOf(precio + dd * 2.5 * r, p.qty * 0.25))
                 p.escalones.sortBy { Math.abs(it[0] - precio) }
                 p.beTp1 = true; p.trailPct = (r / precio * 100).coerceIn(0.05, 20.0); p.extremo = precio
             }
