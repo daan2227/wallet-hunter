@@ -31,7 +31,8 @@ object VigilanciaDex {
 
     /** Hay algo que vigilar: posiciones, órdenes, bots, Earn o alertas. */
     private fun hayAlgo(ctx: Context, sim: Simulador) =
-        sim.clavesActivas().isNotEmpty() || sim.earn > 0 || Alertas.lista(ctx).isNotEmpty()
+        sim.clavesActivas().isNotEmpty() || sim.earn > 0 || Alertas.lista(ctx).isNotEmpty() ||
+            sim.bots.any { it.tipo == "MULTI" }
 
     /** Revisión completa (hilo de fondo). Devuelve los avisos generados. */
     fun revisar(ctx: Context): List<String> {
@@ -51,9 +52,11 @@ object VigilanciaDex {
         }
         try {
             val tareas = BotIA.tareas(sim, ahora)
-            if (tareas.isNotEmpty()) {
+            val tareasMulti = BotIA.tareasMulti(sim, ahora)
+            if (tareas.isNotEmpty() || tareasMulti.isNotEmpty()) {
                 BotIA.pesos = PesosFactores.cargar(ctx); BotIA.modelo = ModeloIA.cargar(ctx)
                 BotIA.aplicar(sim, BotIA.calcular(tareas, ctx))
+                BotIA.aplicarMulti(sim, BotIA.calcularMulti(tareasMulti))
                 PesosFactores.guardar(ctx, BotIA.pesos); ModeloIA.guardar(ctx, BotIA.modelo)
             }
         } catch (e: Exception) { }

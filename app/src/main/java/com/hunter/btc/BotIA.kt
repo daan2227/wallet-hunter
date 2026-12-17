@@ -191,4 +191,60 @@ object BotIA {
         }
         return cambio
     }
+
+    // ── Bot multi-activo: escanea el top por volumen y reparte slots en las mejores entradas ──
+    class TareaMulti(val botId: Long, val iv: String, val slots: Int, val margen: Double, val apalMax: Int, val umbral: Int,
+                     /** monedas con hijo y posición abierta (se mantienen), ids de hijos planos (se rotan) y claves ya cubiertas por algún bot IA. */
+                     val ocupadas: Set<String>, val hijosPlanos: List<Long>, val clavesIA: Set<String>, val velaStamp: Long)
+    class PlanMulti(val botId: Long, val retirar: List<Long>, val abrir: List<Triple<String, String, String>>, val velaStamp: Long)
+
+    /** Qué bots multi toca escanear ahora (una vez por vela cerrada de su temporalidad). Hilo de la UI. */
+    fun tareasMulti(sim: Simulador, ahora: Long = System.currentTimeMillis() / 1000): List<TareaMulti> =
+        sim.bots.filter { it.tipo == "MULTI" }.mapNotNull { m ->
+            val dur = duracion(m.iv); val stamp = (ahora / dur) * dur
+            if (m.ultVela > 0 && stamp <= m.ultVela) return@mapNotNull null    // ya escaneado esta vela
+            val hijos = sim.hijosDe(m.id)
+            TareaMulti(m.id, m.iv, m.n, m.importe, m.apalMax, m.umbral,
+                hijos.filter { it.posId != 0L }.map { it.clave }.toSet(),
+                hijos.filter { it.posId == 0L }.map { it.id },
+                sim.bots.filter { it.tipo == "IA" }.map { it.clave }.toSet(), stamp)
+        }
+
+    /** Escaneo del universo (hilo de fondo): rankea con el motor local + [ModeloIA] y elige las mejores entradas libres. */
+    fun calcularMulti(tareas: List<TareaMulti>): List<PlanMulti> = tareas.map { k ->
+        val libres = (k.slots - k.ocupadas.size).coerceAtLeast(0)
+        if (libres == 0) return@map PlanMulti(k.botId, k.hijosPlanos, emptyList(), k.velaStamp)
+        val universo = (try { Mercado.movimientos() } catch (e: Throwable) { emptyList() })
+            .sortedByDescending { it.volumenUsd }.take(40)
+            .map { Mercado.Activo(Mercado.Tipo.CRYPTO, it.simbolo, it.simbolo) }
+            .filter { it.clave !in k.clavesIA && it.clave !in k.ocupadas }
+        if (universo.isEmpty()) return@map PlanMulti(k.botId, k.hijosPlanos, emptyList(), k.velaStamp)
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(6)
+        val cands = universo.map { a -> pool.submit<Triple<Triple<String, String, String>, Int, Int>?> {
+            val v = try { Mercado.velas(a, k.iv, if (esScalp(k.iv)) 201 else 251) } catch (e: Throwable) { emptyList() }
+            if (v.size < 61) return@submit null
+            val cerradas = v.dropLast(1)
+            val r = AnalisisIA.evaluar(AnalisisIA.Datos(cerradas, esCripto = true), pesos)
+            val dir = when (r.veredicto) { AnalisisIA.Veredicto.LONG -> 1; AnalisisIA.Veredicto.SHORT -> -1; else -> 0 }
+            if (dir == 0) return@submit null
+            val fac = r.factores.filter { it.puntos != 0.0 }.map { it.nombre to it.puntos }
+            val conf = ModeloIA.confianzaAjustada(modelo, ModeloIA.rasgos(fac, dir), r.confianza)
+            if (conf < k.umbral) null else Triple(Triple(a.clave, a.aJson(), a.simbolo), conf, dir)
+        } }.mapNotNull { try { it.get(45, java.util.concurrent.TimeUnit.SECONDS) } catch (e: Exception) { null } }
+        pool.shutdown()
+        val abrir = cands.sortedByDescending { it.second }.take(libres).map { it.first }
+        PlanMulti(k.botId, k.hijosPlanos, abrir, k.velaStamp)
+    }
+
+    /** Aplica el escaneo (hilo de la UI): retira hijos planos y abre hijos en las mejores monedas. */
+    fun aplicarMulti(sim: Simulador, planes: List<PlanMulti>): Boolean {
+        var cambio = false
+        for (p in planes) {
+            val m = sim.bots.firstOrNull { it.id == p.botId && it.tipo == "MULTI" } ?: continue
+            if (p.retirar.isNotEmpty()) cambio = sim.bots.removeAll { it.id in p.retirar && it.posId == 0L } or cambio
+            for ((clave, activo, simbolo) in p.abrir) { sim.crearHijoIA(m.id, clave, activo, simbolo, m.iv, m.importe, m.apalMax, m.umbral); cambio = true }
+            m.ultVela = p.velaStamp
+        }
+        return cambio
+    }
 }

@@ -96,7 +96,9 @@ class Simulador {
               var ganadas: Int = 0,
               /** Bot de estrategia: nombre de [Backtest.Estrategia] ("" = motor IA). */ val modo: String = "",
               /** Bots nuevos: parámetros, estado y cesta (rebalanceo: JSON [{c,a,s,w}]). */
-              val par: DoubleArray = DoubleArray(0), val est: DoubleArray = DoubleArray(0), val cesta: String = "") {
+              val par: DoubleArray = DoubleArray(0), val est: DoubleArray = DoubleArray(0), val cesta: String = "",
+              /** Bot multi-activo: id del bot "MULTI" padre (0 = bot normal/independiente). Los hijos se ocultan en la lista. */
+              var padre: Long = 0) {
         fun nivel(i: Int) = lo + (hi - lo) * i / n
         fun valor(precio: Double) = caja + base * precio
         /** Grid de futuros: caja + PnL abierto de cada celda (entrada en [est], cantidad con signo en [qtyCelda]). */
@@ -621,6 +623,32 @@ class Simulador {
         bots.add(Bot(nuevoId(), "IA", clave, activo, simbolo, t, importe = margen, iv = iv, umbral = umbral, apalMax = apalMax, modo = modo)); return null
     }
 
+    /**
+     * Bot multi-activo: escanea el top por volumen y mantiene hasta [slots] posiciones en las mejores
+     * entradas, abriendo bots IA "hijos" por moneda (ocultos en la lista). El escaneo y la rotación de
+     * slots los lleva [BotIA.calcularMulti]/[BotIA.aplicarMulti]; cada hijo opera como un bot IA normal.
+     */
+    fun crearBotMulti(iv: String, slots: Int, margen: Double, apalMax: Int, umbral: Int, t: Long = ahora()): String? {
+        if (iv !in listOf("1m", "5m", "15m", "1h", "4h", "1d")) return "Choose a timeframe"
+        if (slots !in 2..20) return "Slots must be 2–20"
+        if (margen < MIN_ORDEN) return "Minimum ${fmtSim(MIN_ORDEN)} $MONEDA margin per trade"
+        if (apalMax !in 1..20) return "Max leverage must be 1–20x"
+        if (umbral !in 30..95) return "Minimum confidence must be 30–95%"
+        if (bots.any { it.tipo == "MULTI" }) return "There is already a multi-asset bot"
+        if (margen * (1 + apalMax * COM_TAKER) > fut + 1e-9) return "Not enough $MONEDA in Futures for one trade"
+        bots.add(Bot(nuevoId(), "MULTI", "", "", "Multi-asset", t, importe = margen, n = slots, iv = iv, umbral = umbral, apalMax = apalMax)); return null
+    }
+
+    /** Crea un bot IA hijo de un bot multi-activo (lo gestiona el escaneo; oculto en la lista). */
+    fun crearHijoIA(padre: Long, clave: String, activo: String, simbolo: String, iv: String, margen: Double, apalMax: Int, umbral: Int, t: Long = ahora()) {
+        if (bots.any { it.tipo == "IA" && it.clave == clave }) return   // ya hay un bot IA en esa moneda
+        if (margen * (1 + apalMax * COM_TAKER) > fut + 1e-9) return      // sin saldo para una más
+        bots.add(Bot(nuevoId(), "IA", clave, activo, simbolo, t, importe = margen, iv = iv, umbral = umbral, apalMax = apalMax, padre = padre))
+    }
+
+    /** Hijos vivos de un bot multi-activo. */
+    fun hijosDe(padre: Long) = bots.filter { it.padre == padre }
+
     /** Apunta el resultado de una posición del bot IA al cerrarse del todo (TP, SL, liquidación, cierre a mano). */
     private fun cuentaBot(posId: Long, resultado: Double) {
         val b = bots.firstOrNull { it.tipo == "IA" && it.posId == posId } ?: return
@@ -726,6 +754,13 @@ class Simulador {
     /** Para un bot. Grid: vende lo que tenga a [precio] y devuelve todo a Spot. */
     fun pararBot(id: Long, precio: Double, t: Long = ahora()) {
         val b = bots.firstOrNull { it.id == id } ?: return
+        if (b.tipo == "MULTI") {   // para todos los hijos (cada uno a su precio) y luego el gestor
+            bots.filter { it.padre == b.id }.toList().forEach { h ->
+                val px = precios[h.clave]?.takeIf { it > 0 } ?: posiciones.firstOrNull { it.id == h.posId }?.entrada ?: 0.0
+                pararBot(h.id, px, t)
+            }
+            bots.remove(b); return
+        }
         bots.remove(b)
         if (b.tipo == "IA") { if (b.posId != 0L && precio > 0) cerrarFuturo(b.posId, precio, "AI bot stopped", t); return }
         if (b.tipo in listOf("FGRID", "DCAM", "MM", "REBAL")) { liquidarBotNuevo(b, precio, t); return }
@@ -1232,7 +1267,7 @@ class Simulador {
             .put("cb", JSONArray().apply { b.conBase.forEach { put(it) } }).put("qc", JSONArray().apply { b.qtyCelda.forEach { put(it) } })
             .put("ben", b.beneficio).put("ops", b.operaciones).put("iv", b.iv).put("um", b.umbral).put("am", b.apalMax)
             .put("pid", b.posId).put("uv", b.ultVela).put("gan", b.ganadas).put("md", b.modo)
-            .put("par", JSONArray().apply { b.par.forEach { put(it) } }).put("est", JSONArray().apply { b.est.forEach { put(it) } }).put("ces", b.cesta)) } })
+            .put("par", JSONArray().apply { b.par.forEach { put(it) } }).put("est", JSONArray().apply { b.est.forEach { put(it) } }).put("ces", b.cesta).put("pa", b.padre)) } })
         put("his", JSONArray().apply { historial.takeLast(500).forEach { h -> put(JSONObject().put("t", h.t).put("mk", h.mercado.name).put("s", h.simbolo)
             .put("ld", h.lado).put("e", h.entrada).put("x", h.salida).put("q", h.qty).put("p", h.pnl).put("c", h.comision).put("m", h.motivo).put("nt", h.nota).put("du", h.dur).put("ae", h.mae).put("fe", h.mfe)) } })
         put("pre", JSONObject().apply { precios.forEach { (k, v) -> put(k, v) } })
@@ -1279,7 +1314,7 @@ class Simulador {
                     b.optDouble("ben", 0.0), b.optInt("ops", 0), b.optString("iv"), b.optInt("um", 0), b.optInt("am", 0),
                     b.optLong("pid", 0), b.optLong("uv", 0), b.optInt("gan", 0), b.optString("md"),
                     b.optJSONArray("par").let { x -> DoubleArray(x?.length() ?: 0) { x!!.getDouble(it) } },
-                    b.optJSONArray("est").let { x -> DoubleArray(x?.length() ?: 0) { x!!.getDouble(it) } }, b.optString("ces"))) } }
+                    b.optJSONArray("est").let { x -> DoubleArray(x?.length() ?: 0) { x!!.getDouble(it) } }, b.optString("ces"), b.optLong("pa", 0))) } }
             o.optJSONArray("his")?.let { a -> for (i in 0 until a.length()) { val h = a.getJSONObject(i)
                 historial.add(Operacion(h.getLong("t"), Mercado.valueOf(h.getString("mk")), h.getString("s"), h.getString("ld"), h.getDouble("e"),
                     h.getDouble("x"), h.getDouble("q"), h.getDouble("p"), h.getDouble("c"), h.getString("m"), h.optString("nt")).apply {
