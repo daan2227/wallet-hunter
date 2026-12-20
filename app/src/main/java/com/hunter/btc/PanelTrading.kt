@@ -490,6 +490,17 @@ class PanelTrading(private val act: MainActivity, private val activo: () -> Merc
                 h.simbolo + (p?.let { " ${if (it.long) "L" else "S"}" } ?: "")
             }
             addView(dato("Now", if (coins.isEmpty()) (if (b.ultVela == 0L) "scanning on the next closed candle" else "flat, scanning for entries") else coins, if (coins.isEmpty()) DexTema.TXT2 else DexTema.TXT))
+            // controles de riesgo: régimen de BTC (solo caché, sin red) y tope de pérdida diario
+            val reg = BotIA.sesgoEnCache(); val regFuerte = reg?.second == true
+            addView(dato("Market regime (BTC)", when (reg?.first) {
+                null -> "checking on the next scan"
+                1 -> "up — longs favored" + if (regFuerte) ", no shorts" else ""
+                -1 -> "down — shorts favored" + if (regFuerte) ", no longs" else ""
+                else -> "mixed — only the strongest entries" },
+                when (reg?.first) { 1 -> DexTema.UP; -1 -> DexTema.DOWN; else -> DexTema.TXT2 }))
+            val hoy = sim.resultadoHoy(); val tope = b.n * b.importe * BotIA.TOPE_PERDIDA_DIA
+            addView(dato("Today · daily loss cap", "${signo(hoy)} / −${fmtSim(tope)} VUSD" + if (hoy <= -tope) " · paused until 00:00 UTC" else "",
+                if (hoy <= -tope) DexTema.WARN else if (hoy >= 0) DexTema.UP else DexTema.TXT2))
             val m = BotIA.modelo
             addView(dato("AI model", if (m.n < ModeloIA.MIN_ENTRENADO) "warming up · ${m.n}/${ModeloIA.MIN_ENTRENADO} trades" else "active · trained on ${m.n} trades",
                 if (m.n < ModeloIA.MIN_ENTRENADO) DexTema.TXT2 else DexTema.UP))
@@ -723,6 +734,8 @@ class PanelTrading(private val act: MainActivity, private val activo: () -> Merc
         val etMulAp = numero("Max leverage (1–20)").apply { inputType = InputType.TYPE_CLASS_NUMBER; setText("3") }
         val etMulUm = numero("Min confidence % (30–95)").apply { inputType = InputType.TYPE_CLASS_NUMBER; setText("60") }
         pMul.addView(texto(AppTheme.SP_MICRO, DexTema.TXT2).apply { text = "At each closed candle the on-device AI engine scans the top coins by volume, ranks them with the same engine plus on-device learning, and opens isolated futures positions on the best entries up to your slot limit. Each position runs with the plan's stop, targets and trailing, and frees its slot when it closes. It only uses chart data. Paper trading, not advice." })
+        pMul.addView(texto(AppTheme.SP_MICRO, DexTema.TXT2).apply { setPadding(0, dp(4), 0, 0)
+            text = "Risk controls: follows the BTC market regime (no longs in a clear downtrend, no shorts in a clear uptrend), sizes leverage by volatility so a stop costs at most ~25% of the margin, rests a coin for 4 candles after a loss, and stops opening new positions for the day once losses reach ${(BotIA.TOPE_PERDIDA_DIA * 100).toInt()}% of the margin committed across all slots." })
         pMul.addView(texto(AppTheme.SP_MICRO, DexTema.TXT2).apply { text = "Timeframe"; setPadding(0, dp(6), 0, dp(2)) })
         pMul.addView(DexTema.pestanas(act, listOf("1m" to null, "5m" to null, "15m" to null, "1h" to null, "4h" to null, "1d" to null), 3, padH = 10f) { k ->
             ivMul = listOf("1m", "5m", "15m", "1h", "4h", "1d")[k] })

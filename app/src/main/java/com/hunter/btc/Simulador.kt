@@ -682,6 +682,8 @@ class Simulador {
         }
         // en one-way no se mezcla con posiciones del usuario en el mismo par
         if (!hedge && posiciones.any { it.clave == b.clave }) { eventos.add("AI bot ${b.simbolo}: you have a position on this pair, signal skipped"); return true }
+        // límites de riesgo de la cuenta (pérdida diaria, máx. operaciones, pausa tras rachas): también para los bots IA
+        motivoBloqueo(t)?.let { eventos.add("AI bot ${b.simbolo}: $it"); return true }
         val margen = margenPorConfianza(b.importe, confianza, b.umbral).coerceAtMost(fut / (1 + b.apalMax * COM_TAKER)).coerceAtLeast(MIN_ORDEN / b.apalMax)
         if (fut + 1e-9 < margen * (1 + b.apalMax * COM_TAKER)) { eventos.add("AI bot ${b.simbolo}: not enough $MONEDA in Futures, signal skipped"); return true }
         var sl = if (stop > 0 && (if (largo) stop < precio else stop > precio)) stop else 0.0

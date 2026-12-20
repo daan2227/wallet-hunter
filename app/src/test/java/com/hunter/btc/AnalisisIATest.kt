@@ -60,7 +60,7 @@ class AnalisisIATest {
         val (s, r) = AnalisisIA.niveles(alcista())
         val ult = alcista().last().c
         assertTrue(s.all { it < ult }); assertTrue(r.all { it > ult })
-        assertEquals(10, AnalisisIA.apalancamiento(0.01)); assertEquals(4, AnalisisIA.apalancamiento(0.1)); assertEquals(1, AnalisisIA.apalancamiento(0.5))
+        assertEquals(10, AnalisisIA.apalancamiento(0.01)); assertEquals(2, AnalisisIA.apalancamiento(0.1)); assertEquals(1, AnalisisIA.apalancamiento(0.5))
     }
 
     @Test fun tonoDeTitulares() {

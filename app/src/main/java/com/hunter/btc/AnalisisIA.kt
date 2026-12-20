@@ -27,6 +27,12 @@ object AnalisisIA {
         val esCripto: Boolean = true,
         /** Tendencia por temporalidad (p. ej. "15m" → +1 alcista, −1 bajista, 0 lateral). */
         val tendencias: Map<String, Int> = emptyMap(),
+        /**
+         * Régimen del mercado global (BTC manda): +1 alcista, −1 bajista, 0 lateral. En cripto casi
+         * todo se mueve con BTC, así que entrar a favor del régimen y no en contra es lo que más evita
+         * las rachas de stops correlacionados. Se suma a la tendencia de fondo del filtro.
+         */
+        val sesgoMercado: Int = 0,
     )
 
     class Plan(val largo: Boolean, val entrada: Double, val stop: Double, val objetivo1: Double, val objetivo2: Double, val apalancamientoMax: Int)
@@ -224,7 +230,9 @@ object AnalisisIA {
         val pe200 = if (!e200.isNaN()) (if (c.last() > e200) 1 else -1) else 0
         val diario = f.firstOrNull { it.nombre == "Daily trend" }?.puntos?.let { if (it > 0) 1 else -1 } ?: 0
         val mtf = f.firstOrNull { it.nombre.startsWith("Timeframes") }?.puntos?.let { if (it > 0.1) 1 else if (it < -0.1) -1 else 0 } ?: 0
-        val tendFondo = pe200 + diario + mtf   // −3..+3
+        val tendFondo = pe200 + diario + mtf + d.sesgoMercado   // −4..+4 (incluye el régimen del mercado global)
+        if (d.sesgoMercado != 0) f.add(Factor(Grupo.MERCADO, "Market regime (BTC)", 0.0,
+            if (d.sesgoMercado > 0) "Broad crypto market trending up: longs favored" else "Broad crypto market trending down: shorts favored, leveraged longs risky"))
         val adxV = ultimo(IndicadoresExtra.adx(h, l, c, 14).adx)
         val veredicto = filtrarChop(filtrarTendencia(veredictoBruto, tendFondo, total), adxV)
         if (veredicto != veredictoBruto && !f.any { it.nombre == "Trend filter" } && (veredictoBruto == Veredicto.LONG || veredictoBruto == Veredicto.SHORT))
@@ -270,8 +278,8 @@ object AnalisisIA {
         else -> bruto
     }
 
-    /** Apalancamiento máximo prudente: que el stop no supere ~40 % del margen, tope 10x. */
-    fun apalancamiento(distanciaStop: Double): Int = if (distanciaStop <= 0) 1 else (0.4 / distanciaStop).toInt().coerceIn(1, 10)
+    /** Apalancamiento máximo prudente, escalado por volatilidad: que el stop no supere ~25 % del margen, tope 10x. */
+    fun apalancamiento(distanciaStop: Double): Int = if (distanciaStop <= 0) 1 else (0.25 / distanciaStop).toInt().coerceIn(1, 10)
 
     /** Tono de titulares con un léxico simple: +1 alcista, −1 bajista, 0 neutro por titular. */
     fun tono(titulo: String): Int {

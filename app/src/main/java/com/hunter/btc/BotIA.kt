@@ -25,6 +25,32 @@ object BotIA {
     fun esScalp(iv: String) = iv == "1m" || iv == "5m"
     fun duracion(iv: String): Long = when (iv) { "1m" -> 60L; "5m" -> 300L; "15m" -> 900L; "1h" -> 3600L; "4h" -> 14_400L; "1d" -> 86_400L; else -> 3600L }
 
+    // ── Régimen del mercado global (BTC) ──
+    // Casi toda la cripto se mueve con BTC; entrar a favor del régimen y no en contra evita las rachas
+    // de stops correlacionados. Se calcula con la tendencia de BTC en 4h y en diario (−1/0/+1) y se
+    // cachea 10 min para no machacar la red (la vigilancia corre cada ~20 s).
+    @Volatile private var sesgoCache = 0
+    @Volatile private var sesgoFuerteCache = false
+    @Volatile private var sesgoCacheT = 0L
+    /** Régimen del mercado: suma de la tendencia de BTC en 4h y diario, acotada a −1/0/+1. */
+    fun sesgoMercado(ahora: Long = System.currentTimeMillis() / 1000): Int { calcularSesgo(ahora); return sesgoCache }
+    /** true si BTC está claramente alineado (4h y diario coinciden): no conviene operar en contra. */
+    fun sesgoFuerte(ahora: Long = System.currentTimeMillis() / 1000): Boolean { calcularSesgo(ahora); return sesgoFuerteCache }
+    /** Último régimen calculado, SIN red (para la pantalla): null si aún no se ha calculado. */
+    fun sesgoEnCache(): Pair<Int, Boolean>? = if (sesgoCacheT > 0) sesgoCache to sesgoFuerteCache else null
+    private fun calcularSesgo(ahora: Long) {
+        if (sesgoCacheT > 0 && ahora - sesgoCacheT < 600) return
+        sesgoCacheT = ahora
+        try {
+            val btc = Mercado.Activo(Mercado.Tipo.CRYPTO, "BTC", "BTC")
+            val t4 = AnalisisIA.tendenciaTF(Mercado.velas(btc, "4h", 220))
+            val td = AnalisisIA.tendenciaTF(Mercado.velas(btc, "1d", 220))
+            val s = t4 + td
+            sesgoCache = if (s > 0) 1 else if (s < 0) -1 else 0
+            sesgoFuerteCache = t4 != 0 && t4 == td          // 4h y diario coinciden y no son laterales
+        } catch (e: Throwable) { sesgoCache = 0; sesgoFuerteCache = false }
+    }
+
     /** Qué bots IA toca revisar ahora (hilo de la UI: lee el simulador). */
     fun tareas(sim: Simulador, ahora: Long = System.currentTimeMillis() / 1000): List<Tarea> =
         sim.bots.filter { it.tipo == "IA" }.mapNotNull { b ->
@@ -43,9 +69,9 @@ object BotIA {
         }
 
     /** Decisión pura sobre velas ya CERRADAS (la última es la más reciente cerrada). */
-    fun senalDe(id: Long, clave: String, cerradas: List<GraficoPrecio.Vela>, esCripto: Boolean = true): Senal? {
+    fun senalDe(id: Long, clave: String, cerradas: List<GraficoPrecio.Vela>, esCripto: Boolean = true, sesgo: Int = 0): Senal? {
         if (cerradas.size < 60) return null
-        val r = AnalisisIA.evaluar(AnalisisIA.Datos(cerradas, esCripto = esCripto), pesos)
+        val r = AnalisisIA.evaluar(AnalisisIA.Datos(cerradas, esCripto = esCripto, sesgoMercado = sesgo), pesos)
         val dir = when (r.veredicto) { AnalisisIA.Veredicto.LONG -> 1; AnalisisIA.Veredicto.SHORT -> -1; else -> 0 }
         val p = r.plan
         val fac = r.factores.filter { it.puntos != 0.0 }.map { it.nombre to it.puntos }
@@ -56,6 +82,7 @@ object BotIA {
     /** Red (hilo de fondo). Con [ctx] y el co-piloto activo, añade el régimen y, en FULL, el decisor de futuros. */
     fun calcular(tareas: List<Tarea>, ctx: Context? = null): List<Senal> {
         val copi = if (ctx != null) CopilotoIA.modo(ctx) else CopilotoIA.Modo.OFF
+        val sesgo = if (tareas.any { !esScalp(it.iv) && it.modo.isEmpty() }) sesgoMercado() else 0   // régimen de mercado (swing)
         return tareas.mapNotNull { k ->
             val v = try { Mercado.velas(k.activo, k.iv, if (esScalp(k.iv)) 201 else 251) } catch (e: Throwable) { emptyList() }
             if (v.size < 2) return@mapNotNull null
@@ -65,7 +92,7 @@ object BotIA {
             // decisor de Claude: solo en futuros (15m+), modo FULL, bots del motor IA (no estrategia)
             val usarDecisor = ctx != null && copi == CopilotoIA.Modo.FULL && k.modo.isEmpty() && !esScalp(k.iv) && cerradas.size >= 60
             val senal = when {
-                usarDecisor -> decisorFuturos(ctx!!, k, cerradas, esCripto)
+                usarDecisor -> decisorFuturos(ctx!!, k, cerradas, esCripto, sesgo)
                 k.modo.isNotEmpty() -> senalEstrategia(k.id, k.clave, cerradas, k.modo)
                 esScalp(k.iv) -> {
                     val libro = try { Scalping.desequilibrio(Mercado.libro(k.activo, 50)) } catch (e: Throwable) { null }
@@ -78,12 +105,12 @@ object BotIA {
                         if (choca) Senal(k.id, k.clave, 0, 0, 0.0, 0.0, 1, sc.precio, sc.velaT) else sc
                     }
                 }
-                else -> senalDe(k.id, k.clave, cerradas, esCripto)
+                else -> senalDe(k.id, k.clave, cerradas, esCripto, if (esScalp(k.iv)) 0 else sesgo)
             }
             // régimen (nivel supervisor): scalp siempre; futuros solo si NO está el decisor al mando
             if (ctx != null && copi != CopilotoIA.Modo.OFF && k.modo.isEmpty() && !usarDecisor) {
                 regimenes[k.id] = CopilotoIA.supervisar(ctx, k) {
-                    val datos = AnalisisIA.Datos(cerradas, esCripto = esCripto)
+                    val datos = AnalisisIA.Datos(cerradas, esCripto = esCripto, sesgoMercado = if (esScalp(k.iv)) 0 else sesgo)
                     RecolectorIA.resumen(k.activo, k.iv, datos, AnalisisIA.evaluar(datos, pesos))
                 }
             } else regimenes.remove(k.id)
@@ -92,13 +119,13 @@ object BotIA {
     }
 
     /** Pide a Claude la decisión de esta vela y la convierte en [Senal] (o cae al motor local si no hay respuesta). */
-    private fun decisorFuturos(ctx: Context, k: Tarea, cerradas: List<GraficoPrecio.Vela>, esCripto: Boolean): Senal? {
-        val datos = AnalisisIA.Datos(cerradas, esCripto = esCripto)
+    private fun decisorFuturos(ctx: Context, k: Tarea, cerradas: List<GraficoPrecio.Vela>, esCripto: Boolean, sesgo: Int = 0): Senal? {
+        val datos = AnalisisIA.Datos(cerradas, esCripto = esCripto, sesgoMercado = sesgo)
         val r = AnalisisIA.evaluar(datos, pesos)
         val fac = r.factores.filter { it.puntos != 0.0 }.map { it.nombre to it.puntos }
         val precio = cerradas.last().c.toDouble(); val vt = cerradas.last().t
         val d = CopilotoIA.decidir(ctx, k, RecolectorIA.resumen(k.activo, k.iv, datos, r))
-            ?: return senalDe(k.id, k.clave, cerradas, esCripto)   // sin respuesta: motor local
+            ?: return senalDe(k.id, k.clave, cerradas, esCripto, sesgo)   // sin respuesta: motor local
         return when (d.accion) {
             CopilotoIA.Decision.Accion.ABRIR_LARGO ->
                 Senal(k.id, k.clave, 1, d.confianza, precio * (1 - d.stopPct / 100), precio * (1 + d.objetivoPct / 100), d.apal, precio, vt, factores = fac)
@@ -132,9 +159,20 @@ object BotIA {
         return Senal(id, clave, s.dir, s.confianza, s.stop, s.objetivo, s.apal, cerradas.last().c.toDouble(), cerradas.last().t)
     }
 
-    /** Aplica las señales (mismo hilo que el resto del simulador). */
-    /** Segundos de enfriamiento tras una pérdida antes de volver a abrir. */
+    /** Enfriamiento mínimo tras una pérdida antes de volver a abrir esa moneda (pensado para el scalping). */
     const val ENFRIAR_SEG = 20 * 60L
+    /**
+     * Velas de enfriamiento tras un cierre en pérdida: evita la "venganza" (reentrar en la misma moneda
+     * justo después de un stop). Con 20 min fijos no hacía nada en 1h o más; escalado a la temporalidad
+     * (4 velas) mejoró el resultado y el drawdown en backtests sobre mercado alcista, bajista y lateral.
+     */
+    const val ENFRIAR_VELAS = 4
+    fun enfriarSeg(iv: String) = maxOf(ENFRIAR_SEG, ENFRIAR_VELAS * duracion(iv))
+
+    /** Último cierre completo de futuros de [simbolo] (sin parciales ni cierres manuales). */
+    private fun ultimoCierre(sim: Simulador, simbolo: String) = sim.historial.lastOrNull {
+        it.mercado == Simulador.Mercado.FUT && it.simbolo == simbolo && it.salida > 0 && !it.lado.startsWith("Open") &&
+            !it.motivo.contains("partial") && !it.motivo.startsWith("Close ") }
     /** Pesos de factores (familia → peso); los cargan/guardan los que llaman desde prefs. */
     @Volatile var pesos: MutableMap<String, Double> = HashMap()
     /** Modelo entrenable (regresión logística); lo cargan/guardan los que llaman. */
@@ -164,12 +202,14 @@ object BotIA {
             if (bot != null && dir != 0) {
                 val cierres = BotAprendizaje.cierresDe(sim.historial, bot.simbolo, bot.creado)
                 val aj = BotAprendizaje.ajustar(cierres, bot.umbral)
-                // enfriamiento: si la última operación cerrada fue pérdida y fue hace poco, no reabrir
-                val ultima = cierres.lastOrNull()
-                val ultT = sim.historial.lastOrNull { it.mercado == Simulador.Mercado.FUT && it.simbolo == bot.simbolo && it.salida > 0 && !it.lado.startsWith("Open") }?.t ?: 0L
+                // enfriamiento: sin posición, si el último cierre de esta moneda fue pérdida y hace menos de
+                // [ENFRIAR_VELAS] velas, no reabrir. Se mide desde el cierre de la vela actual (antes se medía desde
+                // su apertura y un stop dentro de la última vela nunca activaba el enfriamiento).
+                val ultima = ultimoCierre(sim, bot.simbolo)
+                val ahoraVela = s.velaT + duracion(bot.iv)
                 val reg = regimenes[bot.id]
                 when {
-                    ultima != null && ultima.pnl < 0 && s.velaT - ultT in 1 until ENFRIAR_SEG ->
+                    bot.posId == 0L && ultima != null && ultima.pnl < 0 && ahoraVela - ultima.t < enfriarSeg(bot.iv) ->
                         { sim.eventos.add("AI bot ${bot.simbolo}: cooling down after a loss"); dir = 0 }
                     conf < aj.umbralMin -> { sim.eventos.add("AI bot ${bot.simbolo}: ${aj.razon}; confidence $conf% < ${aj.umbralMin}% — waiting"); dir = 0 }
                     dir > 0 && !aj.permitirLargo -> { sim.eventos.add("AI bot ${bot.simbolo}: ${aj.razon}"); dir = 0 }
@@ -195,8 +235,16 @@ object BotIA {
     // ── Bot multi-activo: escanea el top por volumen y reparte slots en las mejores entradas ──
     class TareaMulti(val botId: Long, val iv: String, val slots: Int, val margen: Double, val apalMax: Int, val umbral: Int,
                      /** monedas con hijo y posición abierta (se mantienen), ids de hijos planos (se rotan) y claves ya cubiertas por algún bot IA. */
-                     val ocupadas: Set<String>, val hijosPlanos: List<Long>, val clavesIA: Set<String>, val velaStamp: Long)
-    class PlanMulti(val botId: Long, val retirar: List<Long>, val abrir: List<Triple<String, String, String>>, val velaStamp: Long)
+                     val ocupadas: Set<String>, val hijosPlanos: List<Long>, val clavesIA: Set<String>, val velaStamp: Long,
+                     /** cortacircuitos diario: el resultado de hoy ya superó el tope de pérdida del bot → no abrir más. */
+                     val bloqueado: Boolean,
+                     /** símbolos enfriándose: su último cierre fue pérdida hace menos de [ENFRIAR_VELAS] velas. */
+                     val enfriando: Set<String> = emptySet())
+    class PlanMulti(val botId: Long, val retirar: List<Long>, val abrir: List<Triple<String, String, String>>, val velaStamp: Long,
+                    val bloqueado: Boolean = false)
+
+    /** Fracción del capital comprometido (slots × margen) que, perdida en un día, corta las aperturas del bot multi. */
+    const val TOPE_PERDIDA_DIA = 0.08
 
     /** Qué bots multi toca escanear ahora (una vez por vela cerrada de su temporalidad). Hilo de la UI. */
     fun tareasMulti(sim: Simulador, ahora: Long = System.currentTimeMillis() / 1000): List<TareaMulti> =
@@ -204,36 +252,60 @@ object BotIA {
             val dur = duracion(m.iv); val stamp = (ahora / dur) * dur
             if (m.ultVela > 0 && stamp <= m.ultVela) return@mapNotNull null    // ya escaneado esta vela
             val hijos = sim.hijosDe(m.id)
+            val tope = m.n * m.importe * TOPE_PERDIDA_DIA
+            // último cierre completo por moneda: las que acaban de perder se enfrían unas velas
+            val ult = HashMap<String, Simulador.Operacion>()
+            for (op in sim.historial) if (op.mercado == Simulador.Mercado.FUT && op.salida > 0 && !op.lado.startsWith("Open") &&
+                !op.motivo.contains("partial") && !op.motivo.startsWith("Close ")) ult[op.simbolo] = op
+            val desde = ahora - enfriarSeg(m.iv)
             TareaMulti(m.id, m.iv, m.n, m.importe, m.apalMax, m.umbral,
                 hijos.filter { it.posId != 0L }.map { it.clave }.toSet(),
                 hijos.filter { it.posId == 0L }.map { it.id },
-                sim.bots.filter { it.tipo == "IA" }.map { it.clave }.toSet(), stamp)
+                sim.bots.filter { it.tipo == "IA" }.map { it.clave }.toSet(), stamp,
+                bloqueado = tope > 0 && sim.resultadoHoy(ahora) <= -tope,
+                enfriando = ult.values.filter { it.pnl < 0 && it.t > desde }.map { it.simbolo }.toSet())
         }
 
-    /** Escaneo del universo (hilo de fondo): rankea con el motor local + [ModeloIA] y elige las mejores entradas libres. */
-    fun calcularMulti(tareas: List<TareaMulti>): List<PlanMulti> = tareas.map { k ->
-        val libres = (k.slots - k.ocupadas.size).coerceAtLeast(0)
-        if (libres == 0) return@map PlanMulti(k.botId, k.hijosPlanos, emptyList(), k.velaStamp)
-        val universo = (try { Mercado.movimientos() } catch (e: Throwable) { emptyList() })
-            .sortedByDescending { it.volumenUsd }.take(40)
-            .map { Mercado.Activo(Mercado.Tipo.CRYPTO, it.simbolo, it.simbolo) }
-            .filter { it.clave !in k.clavesIA && it.clave !in k.ocupadas }
-        if (universo.isEmpty()) return@map PlanMulti(k.botId, k.hijosPlanos, emptyList(), k.velaStamp)
-        val pool = java.util.concurrent.Executors.newFixedThreadPool(6)
-        val cands = universo.map { a -> pool.submit<Triple<Triple<String, String, String>, Int, Int>?> {
-            val v = try { Mercado.velas(a, k.iv, if (esScalp(k.iv)) 201 else 251) } catch (e: Throwable) { emptyList() }
-            if (v.size < 61) return@submit null
-            val cerradas = v.dropLast(1)
-            val r = AnalisisIA.evaluar(AnalisisIA.Datos(cerradas, esCripto = true), pesos)
-            val dir = when (r.veredicto) { AnalisisIA.Veredicto.LONG -> 1; AnalisisIA.Veredicto.SHORT -> -1; else -> 0 }
-            if (dir == 0) return@submit null
-            val fac = r.factores.filter { it.puntos != 0.0 }.map { it.nombre to it.puntos }
-            val conf = ModeloIA.confianzaAjustada(modelo, ModeloIA.rasgos(fac, dir), r.confianza)
-            if (conf < k.umbral) null else Triple(Triple(a.clave, a.aJson(), a.simbolo), conf, dir)
-        } }.mapNotNull { try { it.get(45, java.util.concurrent.TimeUnit.SECONDS) } catch (e: Exception) { null } }
-        pool.shutdown()
-        val abrir = cands.sortedByDescending { it.second }.take(libres).map { it.first }
-        PlanMulti(k.botId, k.hijosPlanos, abrir, k.velaStamp)
+    /**
+     * Escaneo del universo (hilo de fondo): rankea con el motor local + [ModeloIA] filtrado por el
+     * régimen del mercado (BTC) y elige las mejores entradas libres. Reglas para evitar las rachas de
+     * stops que sangran: no operar en contra de un régimen fuerte; en mercado lateral ser más exigente;
+     * dar ventaja a las entradas alineadas con el mercado; y no volver a una moneda que acaba de perder.
+     * (Validado con backtests sobre velas reales en mercado alcista, bajista y lateral.)
+     */
+    fun calcularMulti(tareas: List<TareaMulti>): List<PlanMulti> {
+        if (tareas.isEmpty()) return emptyList()
+        val regimen by lazy { sesgoMercado() to sesgoFuerte() }    // red solo si de verdad hay que escanear
+        return tareas.map { k ->
+            if (k.bloqueado) return@map PlanMulti(k.botId, k.hijosPlanos, emptyList(), k.velaStamp, bloqueado = true)
+            val libres = (k.slots - k.ocupadas.size).coerceAtLeast(0)
+            if (libres == 0) return@map PlanMulti(k.botId, k.hijosPlanos, emptyList(), k.velaStamp)
+            val (sesgo, fuerte) = regimen
+            val universo = (try { Mercado.movimientos() } catch (e: Throwable) { emptyList() })
+                .sortedByDescending { it.volumenUsd }.take(40)
+                .map { Mercado.Activo(Mercado.Tipo.CRYPTO, it.simbolo, it.simbolo) }
+                .filter { it.clave !in k.clavesIA && it.clave !in k.ocupadas && it.simbolo !in k.enfriando }
+            if (universo.isEmpty()) return@map PlanMulti(k.botId, k.hijosPlanos, emptyList(), k.velaStamp)
+            val minConf = if (sesgo == 0) k.umbral + 8 else k.umbral   // mercado lateral: subir el listón
+            val pool = java.util.concurrent.Executors.newFixedThreadPool(6)
+            val cands = universo.map { a -> pool.submit<Triple<Triple<String, String, String>, Int, Int>?> {
+                val v = try { Mercado.velas(a, k.iv, if (esScalp(k.iv)) 201 else 251) } catch (e: Throwable) { emptyList() }
+                if (v.size < 61) return@submit null
+                val cerradas = v.dropLast(1)
+                val r = AnalisisIA.evaluar(AnalisisIA.Datos(cerradas, esCripto = true, sesgoMercado = sesgo), pesos)
+                val dir = when (r.veredicto) { AnalisisIA.Veredicto.LONG -> 1; AnalisisIA.Veredicto.SHORT -> -1; else -> 0 }
+                if (dir == 0) return@submit null
+                if (fuerte && sesgo != 0 && dir != sesgo) return@submit null       // no operar contra un mercado claro
+                val fac = r.factores.filter { it.puntos != 0.0 }.map { it.nombre to it.puntos }
+                val conf = ModeloIA.confianzaAjustada(modelo, ModeloIA.rasgos(fac, dir), r.confianza)
+                if (conf < minConf) return@submit null
+                val score = conf + if (sesgo != 0 && dir == sesgo) 6 else 0        // ventaja a lo alineado
+                Triple(Triple(a.clave, a.aJson(), a.simbolo), score, dir)
+            } }.mapNotNull { try { it.get(45, java.util.concurrent.TimeUnit.SECONDS) } catch (e: Exception) { null } }
+            pool.shutdown()
+            val abrir = cands.sortedByDescending { it.second }.take(libres).map { it.first }
+            PlanMulti(k.botId, k.hijosPlanos, abrir, k.velaStamp)
+        }
     }
 
     /** Aplica el escaneo (hilo de la UI): retira hijos planos y abre hijos en las mejores monedas. */
@@ -242,6 +314,8 @@ object BotIA {
         for (p in planes) {
             val m = sim.bots.firstOrNull { it.id == p.botId && it.tipo == "MULTI" } ?: continue
             if (p.retirar.isNotEmpty()) cambio = sim.bots.removeAll { it.id in p.retirar && it.posId == 0L } or cambio
+            if (p.bloqueado && m.ultVela != p.velaStamp)
+                sim.eventos.add("Multi-asset bot: daily loss limit reached — no new positions until 00:00 UTC")
             for ((clave, activo, simbolo) in p.abrir) { sim.crearHijoIA(m.id, clave, activo, simbolo, m.iv, m.importe, m.apalMax, m.umbral); cambio = true }
             m.ultVela = p.velaStamp
         }
