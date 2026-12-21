@@ -140,4 +140,56 @@ class BotMultiTest {
         BotIA.aplicarMulti(s, listOf(BotIA.PlanMulti(m.id, hijos.map { it.id }, emptyList(), T0 + 2 * H)))
         assertTrue(s.hijosDe(m.id).isEmpty())
     }
+
+    // ── régimen y temporalidad del multi (backtests 5m/15m/1h, 18 monedas, 3 mercados) ──
+
+    private fun ahora() = System.currentTimeMillis() / 1000
+
+    @Test fun multiSoloDe15mEnAdelanteYConListonMasAltoBajo1h() {
+        assertNotEquals(null, Simulador().crearBotMulti("5m", 8, 100.0, 3, 60, T0))
+        assertNotEquals(null, Simulador().crearBotMulti("1m", 8, 100.0, 3, 60, T0))
+        assertNull(Simulador().crearBotMulti("15m", 8, 100.0, 3, 60, T0))
+        assertEquals(70, BotIA.umbralMulti(60, "15m"))
+        assertEquals(60, BotIA.umbralMulti(60, "1h"))
+        assertEquals(95, BotIA.umbralMulti(90, "15m"))
+        // un multi guardado en 5m se carga en 15m
+        val s = Simulador(); s.crearBotMulti("1h", 8, 100.0, 3, 60, T0)
+        val json = s.aJson().replace("\"iv\":\"1h\"", "\"iv\":\"5m\"")
+        val s2 = Simulador(); s2.cargar(json)
+        assertEquals("15m", s2.bots.single { it.tipo == "MULTI" }.iv)
+    }
+
+    @Test fun multiNoAbreNadaConElRegimenLateral() {
+        try {
+            BotIA.fijarSesgo(0, false, ahora())
+            val s = Simulador(); s.crearBotMulti("1h", 8, 100.0, 3, 60, T0)
+            val p = BotIA.calcularMulti(BotIA.tareasMulti(s, T0 + H)).single()
+            assertTrue(p.neutral); assertTrue(p.abrir.isEmpty())
+            BotIA.aplicarMulti(s, listOf(p))
+            assertEquals(1, s.eventos.count { it.contains("regime is mixed") })
+            BotIA.aplicarMulti(s, listOf(BotIA.PlanMulti(p.botId, emptyList(), emptyList(), T0 + 2 * H, neutral = true)))
+            assertEquals(1, s.eventos.count { it.contains("regime is mixed") })   // sin repetir el aviso en cada vela
+        } finally { BotIA.fijarSesgo(0, false, 0) }
+    }
+
+    @Test fun losHijosDelMultiSoloAbrenAFavorDelRegimen() {
+        try {
+            BotIA.fijarSesgo(-1, false, ahora())
+            val s = Simulador(); s.crearBotMulti("1h", 8, 100.0, 3, 60, T0)
+            val m = s.bots.single { it.tipo == "MULTI" }
+            s.crearHijoIA(m.id, "B", "", "BTC", "1h", 100.0, 10, 60, T0)
+            val h = s.hijosDe(m.id).single()
+            BotIA.aplicar(s, listOf(senal(h.id, T0 + 3 * H)))                // largo con BTC bajista
+            assertTrue(s.posiciones.isEmpty())
+            assertTrue(s.eventos.any { it.contains("against the BTC market regime") })
+            BotIA.fijarSesgo(1, false, ahora())
+            BotIA.aplicar(s, listOf(senal(h.id, T0 + 4 * H)))                // mismo largo con BTC alcista
+            assertEquals(1, s.posiciones.size)
+            // un bot IA normal (no hijo) no se ve afectado
+            BotIA.fijarSesgo(-1, false, ahora())
+            val s2 = Simulador(); s2.crearBotIA("B", "", "BTC", "1h", 100.0, 10, 60, T0)
+            BotIA.aplicar(s2, listOf(senal(s2.bots.single().id, T0 + 3 * H)))
+            assertEquals(1, s2.posiciones.size)
+        } finally { BotIA.fijarSesgo(0, false, 0) }
+    }
 }

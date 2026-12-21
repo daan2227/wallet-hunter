@@ -629,7 +629,7 @@ class Simulador {
      * slots los lleva [BotIA.calcularMulti]/[BotIA.aplicarMulti]; cada hijo opera como un bot IA normal.
      */
     fun crearBotMulti(iv: String, slots: Int, margen: Double, apalMax: Int, umbral: Int, t: Long = ahora()): String? {
-        if (iv !in listOf("1m", "5m", "15m", "1h", "4h", "1d")) return "Choose a timeframe"
+        if (iv !in BotIA.IV_MULTI) return "Choose a timeframe of 15m or longer"
         if (slots !in 2..20) return "Slots must be 2–20"
         if (margen < MIN_ORDEN) return "Minimum ${fmtSim(MIN_ORDEN)} $MONEDA margin per trade"
         if (apalMax !in 1..20) return "Max leverage must be 1–20x"
@@ -1309,11 +1309,13 @@ class Simulador {
                 ordenes.add(ord); if (ord.mercado == Mercado.SPOT && !ord.compra && r.has("cm") && !r.isNull("cm")) costeRes[ord.id] = r.optDouble("cm", 0.0) } }
             o.optJSONArray("bots")?.let { a -> for (i in 0 until a.length()) { val b = a.getJSONObject(i)
                 val cb = b.optJSONArray("cb"); val qc = b.optJSONArray("qc")
+                // el bot multi ya no opera en 1m/5m (perdía en backtests tras comisiones): se pasa a 15m
+                val ivB = b.optString("iv").let { if (b.getString("ty") == "MULTI" && it !in BotIA.IV_MULTI) "15m" else it }
                 bots.add(Bot(b.getLong("id"), b.getString("ty"), b.getString("c"), b.optString("a"), b.getString("s"), b.getLong("t"),
                     b.optDouble("i", 0.0), b.optLong("cada", 0), b.optLong("prox", 0), b.optInt("nc", 0), b.optDouble("gas", 0.0),
                     b.optDouble("lo", 0.0), b.optDouble("hi", 0.0), b.optInt("n", 0), b.optDouble("inv", 0.0), b.optDouble("caja", 0.0), b.optDouble("base", 0.0),
                     BooleanArray(cb?.length() ?: 0) { cb!!.getBoolean(it) }, DoubleArray(qc?.length() ?: 0) { qc!!.getDouble(it) },
-                    b.optDouble("ben", 0.0), b.optInt("ops", 0), b.optString("iv"), b.optInt("um", 0), b.optInt("am", 0),
+                    b.optDouble("ben", 0.0), b.optInt("ops", 0), ivB, b.optInt("um", 0), b.optInt("am", 0),
                     b.optLong("pid", 0), b.optLong("uv", 0), b.optInt("gan", 0), b.optString("md"),
                     b.optJSONArray("par").let { x -> DoubleArray(x?.length() ?: 0) { x!!.getDouble(it) } },
                     b.optJSONArray("est").let { x -> DoubleArray(x?.length() ?: 0) { x!!.getDouble(it) } }, b.optString("ces"), b.optLong("pa", 0))) } }
