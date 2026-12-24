@@ -31,15 +31,30 @@ object Ln {
 
     /** La frase del nodo: la crea la primera vez. null si el baúl está cerrado. */
     fun frase(ctx: Context): String? {
+        if (existe(ctx)) return fraseGuardada(ctx)
+        val nueva = Bip39.generate(24)
+        return if (guardarFrase(ctx, nueva)) nueva else null
+    }
+
+    /** La frase si ya hay una; nunca la crea. null si no hay o si el baúl está cerrado. */
+    fun fraseGuardada(ctx: Context): String? {
         val dek = WalletManager.claveDeBoveda() ?: return null
         val pr = p(ctx)
-        val e = pr.getString("frase_e", null); val iv = pr.getString("frase_iv", null)
-        if (e != null && iv != null) return SeedEnvelope.abrir(dek, android.util.Base64.decode(e, 2), android.util.Base64.decode(iv, 2))?.let { String(it) }
-        val nueva = Bip39.generate(24)
-        val (se, si) = SeedEnvelope.sellar(dek, nueva.toByteArray())
-        pr.edit().putString("frase_e", android.util.Base64.encodeToString(se, 2)).putString("frase_iv", android.util.Base64.encodeToString(si, 2)).commit()
-        return nueva
+        val e = pr.getString("frase_e", null) ?: return null; val iv = pr.getString("frase_iv", null) ?: return null
+        return SeedEnvelope.abrir(dek, android.util.Base64.decode(e, 2), android.util.Base64.decode(iv, 2))?.let { String(it) }
     }
+
+    private fun guardarFrase(ctx: Context, frase: String): Boolean {
+        val dek = WalletManager.claveDeBoveda() ?: return false
+        val (se, si) = SeedEnvelope.sellar(dek, frase.toByteArray())
+        return p(ctx).edit().putString("frase_e", android.util.Base64.encodeToString(se, 2))
+            .putString("frase_iv", android.util.Base64.encodeToString(si, 2)).commit()
+    }
+
+    /** La frase de una copia, sólo si este móvil no tiene nodo: pisar la que hay perdería sus fondos. true si quedó puesta. */
+    @Synchronized
+    fun restaurar(ctx: Context, frase: String): Boolean =
+        !existe(ctx) && Bip39.validate(frase) is Bip39.Result.Valid && guardarFrase(ctx, frase)
 
     fun existe(ctx: Context) = p(ctx).contains("frase_e")
 

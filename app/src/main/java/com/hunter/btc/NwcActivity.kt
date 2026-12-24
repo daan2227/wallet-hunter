@@ -92,7 +92,7 @@ class NwcActivity : AppCompatActivity() {
                 AppTheme.SP_CAPTION, AppTheme.TXT_SEC))
             caja.addView(boton("Scan connection QR", principal = true) { alLeer = { conectar(it) }; startActivityForResult(Intent(this, QrScanActivity::class.java), REQ_QR) })
             caja.addView(boton("Paste connection link") {
-                val et = Ui.input(this, "nostr+walletconnect://…", mono = true)
+                val et = Ui.input(this, "nostr+walletconnect://…", mono = true).apply { Ui.sinAprender(this) }
                 AlertDialog.Builder(this).setTitle("Connection").setView(LinearLayout(this).apply { setPadding(dp(16), dp(8), dp(16), 0); addView(et) })
                     .setNegativeButton("Cancel", null).setPositiveButton("Connect") { _, _ -> conectar(et.text.toString()) }.show()
             })

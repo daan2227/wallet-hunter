@@ -48,4 +48,23 @@ class SpRecibirTest {
         assertTrue(SilentPayments.escanear(ec, c.getString("spend"), spendPub, c.getString("tweak"),
             c.getJSONArray("outputs").let { a -> List(a.length()) { a.getString(it) } }).isEmpty())
     }
+
+    /** Dos carteras en el mismo móvil: cada moneda es sólo de la que la puede gastar, y sus datos van aparte. */
+    @Test fun cadaMonedaEsDeSuCartera() {
+        val c = (0 until casos.length()).map { casos.getJSONObject(it) }.first { it.getJSONArray("found").length() > 0 }
+        val f = c.getJSONArray("found").getJSONObject(0)
+        val m = SpRecibir.Pago("aa".repeat(32), 0, 1000, f.getString("x"), f.getString("t"), 1)
+        val ajena = "00".repeat(31) + "07"
+        assertTrue(SpRecibir.esMia(ec, c.getString("spend"), m))
+        assertTrue(!SpRecibir.esMia(ec, ajena, m))
+        val a = SpRecibir.Claves(c.getString("scan"), ec.op("pub", c.getString("spend"), ""), c.getString("spend"))
+        val b = SpRecibir.Claves(c.getString("scan"), ec.op("pub", ajena, ""), ajena)
+        assertTrue(Regex("[0-9a-f]{16}").matches(a.id)); assertTrue(a.id != b.id)
+    }
+
+    @Test fun unirNoRepiteNiResucitaGastadas() {
+        fun p(v: Int, g: Boolean) = SpRecibir.Pago("aa".repeat(32), v, 1, "x", "t", 1, g)
+        val r = SpRecibir.unir(listOf(p(0, false), p(1, true)), listOf(p(0, true), p(1, false), p(2, false)))
+        assertEquals(listOf(0 to true, 1 to true, 2 to false), r.map { it.vout to it.gastada })
+    }
 }

@@ -446,8 +446,20 @@ object Ui {
         return track
     }
 
+    /**
+     * Para los campos donde se escriben semillas, claves o contraseñas: sin sugerencias, sin que el teclado
+     * aprenda lo escrito (IME_FLAG_NO_PERSONALIZED_LEARNING es una petición: los teclados serios la respetan)
+     * y sin autorrellenado. Llamar DESPUÉS de fijar inputType.
+     */
+    fun sinAprender(e: EditText) {
+        if ((e.inputType and android.text.InputType.TYPE_MASK_CLASS) == android.text.InputType.TYPE_CLASS_TEXT)
+            e.inputType = e.inputType or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        e.imeOptions = e.imeOptions or android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        e.importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO
+    }
+
     /** Campo de texto sobre la superficie elevada, sin filo. */
-    fun input(ctx: Context, hint: String, mono: Boolean = false) = EditText(ctx).apply {
+    fun input(ctx: Context, hint: String, mono: Boolean = false): EditText = EditText(ctx).apply {
         this.hint = hint
         textSize = if (mono) AppTheme.SP_CAPTION else AppTheme.SP_BODY
         setTextColor(AppTheme.TXT_PRI)

@@ -39,11 +39,94 @@ object SpRecibir {
         companion object { fun de(o: JSONObject) = Pago(o.getString("txid"), o.getInt("vout"), o.getLong("valor"), o.getString("x"), o.getString("t"), o.optLong("h"), o.optBoolean("g")) }
     }
 
-    fun monedas(ctx: Context, t: Boolean): List<Pago> = try {
-        val a = JSONArray(p(ctx).getString("monedas_${red(t)}", "[]")); List(a.length()) { Pago.de(a.getJSONObject(it)) }
-    } catch (e: Exception) { emptyList() }
-    private fun guardar(ctx: Context, t: Boolean, l: List<Pago>) =
-        p(ctx).edit().putString("monedas_${red(t)}", JSONArray().apply { l.forEach { put(it.json()) } }.toString()).apply()
+    // Todo lo encontrado va por cartera ([Claves.id]), no sólo por red: compartido, la segunda semilla empezaba a
+    // escanear donde acabó la primera (y se saltaba pagos) y las monedas de una impedían barrer las de la otra.
+    private fun ambito(t: Boolean, id: String) = "${red(t)}_$id"
+
+    private fun leer(ctx: Context, clave: String): List<Pago> = try {
+        val a = JSONArray(p(ctx).getString(clave, "[]")); List(a.length()) { Pago.de(a.getJSONObject(it)) }
+    } catch (e: Exception) { RegistroFallos.anotar("SpRecibir.leer", e); emptyList() }
+    private fun aJson(l: List<Pago>) = JSONArray().apply { l.forEach { put(it.json()) } }
+
+    fun monedas(ctx: Context, t: Boolean, id: String): List<Pago> = leer(ctx, "monedas_${ambito(t, id)}")
+    private fun guardar(ctx: Context, t: Boolean, id: String, l: List<Pago>) =
+        p(ctx).edit().putString("monedas_${ambito(t, id)}", aJson(l).toString()).apply()
+
+    /** Junta dos listas sin repetir moneda; gastada si lo está en cualquiera de las dos. */
+    fun unir(a: List<Pago>, b: List<Pago>): List<Pago> {
+        val r = LinkedHashMap<Pair<String, Int>, Pago>()
+        for (m in a + b) { val k = m.txid to m.vout; val y = r[k]; if (y == null) r[k] = m else if (m.gastada) y.gastada = true }
+        return r.values.toList()
+    }
+
+    /** ¿Es de esta cartera? La privada de gasto + el ajuste tiene que dar la clave de la salida. */
+    fun esMia(ec: SilentPayments.Ec, gasto: String, m: Pago): Boolean = try {
+        SilentPayments.privada(ec, gasto, m.t)?.let { ec.op("pub", it, "").drop(2) == m.x } == true
+    } catch (e: Exception) { false }
+
+    /**
+     * Reparte lo guardado antes de separar por cartera. Las monedas, a la semilla que las puede gastar (las que no
+     * sean de ninguna se quedan donde estaban). Con varias semillas no se sabe cuál llegó hasta el último bloque:
+     * todas vuelven a empezar en el primero. Hace falta la sesión abierta; si una semilla no se lee, no se toca nada.
+     */
+    @Synchronized
+    private fun migrar(ctx: Context, t: Boolean) {
+        val r = red(t); val pr = p(ctx)
+        if (!pr.contains("ultima_$r") && !pr.contains("monedas_$r")) return
+        val semillas = ArrayList<String>()
+        if (WalletManager.hasSeed(ctx)) semillas.add(WalletManager.loadSeed(ctx) ?: return)
+        for ((id, _) in WalletManager.listWallets(ctx)) semillas.add(WalletManager.loadWalletSeed(ctx, id) ?: return)
+        val ks = semillas.distinct().map { claves(it, t) ?: return }
+        val viejas = leer(ctx, "monedas_$r")
+        val ed = pr.edit()
+        val ultima = pr.getLong("ultima_$r", -1)
+        val inicio = if (ks.size <= 1) ultima else minOf(ultima, pr.getLong("desde_$r", ultima + 1) - 1)
+        val repartidas = HashSet<Pago>()
+        for (k in ks) {
+            val mias = viejas.filter { esMia(ec, k.gasto, it) }; repartidas.addAll(mias)
+            if (mias.isNotEmpty()) ed.putString("monedas_${ambito(t, k.id)}", aJson(unir(monedas(ctx, t, k.id), mias)).toString())
+            if (ultima >= 0) ed.putLong("ultima_${ambito(t, k.id)}", minOf(inicio, pr.getLong("ultima_${ambito(t, k.id)}", Long.MAX_VALUE)))
+        }
+        val huerfanas = viejas.filter { it !in repartidas }
+        if (huerfanas.isEmpty()) ed.remove("monedas_$r") else ed.putString("monedas_$r", aJson(huerfanas).toString())
+        ed.remove("ultima_$r").remove("desde_$r").commit()
+    }
+
+    // ── Copia de seguridad ──
+
+    /** {"main_<id>": {"coins": [...], "last": n}, …}: públicas salvo por lo que revelan; va dentro de la copia cifrada. */
+    fun exportar(ctx: Context): JSONObject {
+        migrar(ctx, false); migrar(ctx, true)
+        val o = JSONObject()
+        for (k in p(ctx).all.keys) {
+            val a = k.removePrefix("ultima_").removePrefix("monedas_")
+            if (a == k || !AMBITO.matches(a) || o.has(a)) continue
+            o.put(a, JSONObject().put("coins", aJson(leer(ctx, "monedas_$a"))).put("last", p(ctx).getLong("ultima_$a", -1)))
+        }
+        return o
+    }
+    private val AMBITO = Regex("^(main|test)_[0-9a-f]{16}$")
+
+    fun contar(o: JSONObject): Int = o.keys().asSequence().sumOf { o.optJSONObject(it)?.optJSONArray("coins")?.length() ?: 0 }
+
+    /** Añade lo de una copia. El último bloque escaneado, el menor de los dos: repetir bloques no hace daño; saltárselos, sí. */
+    fun importar(ctx: Context, o: JSONObject): Int {
+        migrar(ctx, false); migrar(ctx, true)
+        var n = 0
+        for (a in o.keys()) {
+            val c = o.optJSONObject(a) ?: continue
+            if (!AMBITO.matches(a)) continue
+            val arr = c.optJSONArray("coins") ?: JSONArray()
+            val antes = leer(ctx, "monedas_$a")
+            val todas = unir(antes, List(arr.length()) { Pago.de(arr.getJSONObject(it)) })
+            n += todas.size - antes.size
+            val ed = p(ctx).edit().putString("monedas_$a", aJson(todas).toString())
+            val u = c.optLong("last", -1)
+            if (u >= 0) ed.putLong("ultima_$a", minOf(u, p(ctx).getLong("ultima_$a", Long.MAX_VALUE)))
+            ed.commit()
+        }
+        return n
+    }
 
     // ── Servidor ──
 
@@ -80,7 +163,10 @@ object SpRecibir {
 
     // ── Escaneo ──
 
-    class Claves(val escaneo: String, val gastoPub: String, val gasto: String)
+    class Claves(val escaneo: String, val gastoPub: String, val gasto: String) {
+        /** Identifica la cartera en lo guardado: un hash de la pública de gasto. */
+        val id: String = Descriptor.hex(java.security.MessageDigest.getInstance("SHA-256").digest(Descriptor.bytes(gastoPub))).take(16)
+    }
 
     fun claves(mnemonic: String, testnet: Boolean): Claves? {
         val e = HunterEngine.deriveRuta(mnemonic, SilentPayments.rutaEscaneo(testnet)); val g = HunterEngine.deriveRuta(mnemonic, SilentPayments.rutaGasto(testnet))
@@ -101,7 +187,7 @@ object SpRecibir {
         val srv = servidor(ctx, testnet).trimEnd('/')
         if (srv.isEmpty()) return emptyList<Pago>() to "No tweak server set"
         val nuevas = ArrayList<Pago>()
-        val ya = monedas(ctx, testnet).map { it.txid to it.vout }.toHashSet()
+        val ya = monedas(ctx, testnet, k.id).map { it.txid to it.vout }.toHashSet()
         // El filtro se comprueba con el primer bloque en que se bajan las salidas: si no contiene ninguna de
         // ellas (otro formato de servidor), se deja de usar y se bajan siempre.
         var filtroFiable: Boolean? = null
@@ -109,7 +195,7 @@ object SpRecibir {
         while (h <= hasta) {
             if (!seguir()) break
             progreso(h)
-            val tw = tweaks(srv, h) ?: return nuevas.also { anotar(ctx, testnet, it, h - 1) } to "The server did not answer at block $h"
+            val tw = tweaks(srv, h) ?: return nuevas.also { anotar(ctx, testnet, k.id, it, h - 1) } to "The server did not answer at block $h"
             if (tw.isNotEmpty()) {
                 val secretos = tw.mapNotNull { SilentPayments.secreto(ec, k.escaneo, it) }
                 val primeras = secretos.mapNotNull { SilentPayments.salidaK(ec, it, k.gastoPub, 0)?.first }
@@ -121,7 +207,7 @@ object SpRecibir {
                     bajar = f == null || Gcs.contieneAlguno(Descriptor.bytes(f.first), f.second, el) != false
                 }
                 if (bajar) {
-                    val us = utxos(srv, h) ?: return nuevas.also { anotar(ctx, testnet, it, h - 1) } to "The server did not answer at block $h"
+                    val us = utxos(srv, h) ?: return nuevas.also { anotar(ctx, testnet, k.id, it, h - 1) } to "The server did not answer at block $h"
                     if (filtroFiable == null && us.isNotEmpty()) {
                         val f = filtro(srv, h)
                         val muestra = us.take(8).flatMap { listOf(Descriptor.bytes(it.x), Descriptor.bytes("5120${it.x}")) }
@@ -138,23 +224,23 @@ object SpRecibir {
             }
             h++
         }
-        anotar(ctx, testnet, nuevas, h - 1)
+        anotar(ctx, testnet, k.id, nuevas, h - 1)
         return nuevas to null
     }
 
-    private fun anotar(ctx: Context, t: Boolean, nuevas: List<Pago>, ultima: Long) {
-        if (nuevas.isNotEmpty()) guardar(ctx, t, monedas(ctx, t) + nuevas)
-        if (ultima >= 0) p(ctx).edit().putLong("ultima_${red(t)}", ultima).apply()
+    private fun anotar(ctx: Context, t: Boolean, id: String, nuevas: List<Pago>, ultima: Long) {
+        if (nuevas.isNotEmpty()) guardar(ctx, t, id, monedas(ctx, t, id) + nuevas)
+        if (ultima >= 0) p(ctx).edit().putLong("ultima_${ambito(t, id)}", ultima).apply()
     }
 
     /** Marca como gastadas las que ya lo están en la cadena. */
-    private fun refrescarGastadas(ctx: Context, t: Boolean) {
-        val l = monedas(ctx, t)
+    private fun refrescarGastadas(ctx: Context, t: Boolean, id: String) {
+        val l = monedas(ctx, t, id)
         for (m in l.filter { !it.gastada }) {
             val o = ChainApi.get("/tx/${m.txid}/outspend/${m.vout}", t)?.let { try { JSONObject(it) } catch (e: Exception) { null } } ?: continue
             if (o.optBoolean("spent")) m.gastada = true
         }
-        guardar(ctx, t, l)
+        guardar(ctx, t, id, l)
     }
 
     // ── Barrer ──
@@ -182,6 +268,7 @@ object SpRecibir {
 
     fun mostrar(act: Activity, mnemonic: String, testnet: Boolean) {
         val k = claves(mnemonic, testnet) ?: run { Toast.makeText(act, "Could not derive the Silent Payments keys.", Toast.LENGTH_LONG).show(); return }
+        migrar(act, testnet)
         val dir = direccion(k, testnet)
         val d = (16 * act.resources.displayMetrics.density).toInt()
         val caja = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL; setPadding(d, d / 2, d, 0) }
@@ -203,9 +290,9 @@ object SpRecibir {
         val tvEstado = t("")
         caja.addView(tvSaldo); caja.addView(tvEstado)
         fun pintar() {
-            val l = monedas(act, testnet).filter { !it.gastada }
+            val l = monedas(act, testnet, k.id).filter { !it.gastada }
             tvSaldo.text = if (l.isEmpty()) "Nothing found yet." else "Found: %,d sat in %d payment(s)".format(l.sumOf { it.valor }, l.size) + Fiat.entre(act, l.sumOf { it.valor })
-            val ult = p(act).getLong("ultima_${red(testnet)}", -1)
+            val ult = p(act).getLong("ultima_${ambito(testnet, k.id)}", -1)
             tvEstado.text = (if (ult >= 0) "Scanned up to block %,d".format(ult) else "Not scanned yet") +
                 " · server: ${servidor(act, testnet).ifEmpty { "none" }}"
         }
@@ -236,8 +323,11 @@ object SpRecibir {
         }
         dlg.show()
         // La primera vez, la "fecha de nacimiento": desde aquí, no antes (la dirección acaba de enseñarse).
-        if (!p(act).contains("desde_${red(testnet)}")) Thread {
-            ChainInfo.tipHeight(testnet)?.let { h -> p(act).edit().putLong("desde_${red(testnet)}", h.toLong()).putLong("ultima_${red(testnet)}", h.toLong() - 1).apply(); act.runOnUiThread { pintar() } }
+        if (!p(act).contains("ultima_${ambito(testnet, k.id)}")) Thread {
+            ChainInfo.tipHeight(testnet)?.let { h -> 
+                // Un escaneo o una restauración pudo ponerlo mientras se preguntaba la altura.
+                if (!p(act).contains("ultima_${ambito(testnet, k.id)}"))
+                    p(act).edit().putLong("ultima_${ambito(testnet, k.id)}", h.toLong() - 1).apply(); act.runOnUiThread { pintar() } }
         }.start()
     }
 
@@ -249,11 +339,11 @@ object SpRecibir {
         Thread {
             val tip = ChainInfo.tipHeight(testnet)?.toLong()
             if (tip == null) { act.runOnUiThread { espera.dismiss(); Toast.makeText(act, "No network.", Toast.LENGTH_LONG).show() }; return@Thread }
-            val desde = desde0 ?: (p(act).getLong("ultima_${red(testnet)}", tip - 1) + 1)
+            val desde = desde0 ?: (p(act).getLong("ultima_${ambito(testnet, k.id)}", tip - 1) + 1)
             val (nuevas, error) = try {
                 escanear(act, k, testnet, desde, tip, { h -> act.runOnUiThread { tv.text = "Block %,d of %,d (%d left)".format(h, tip, tip - h) } }, { seguir.get() })
             } catch (e: Exception) { RegistroFallos.anotar("SpRecibir.escanear", e); emptyList<Pago>() to (e.message ?: "error") }
-            refrescarGastadas(act, testnet)
+            refrescarGastadas(act, testnet, k.id)
             act.runOnUiThread {
                 espera.dismiss(); listo()
                 val msg = (if (nuevas.isEmpty()) "No new payments." else "Found %d new payment(s): %,d sat.".format(nuevas.size, nuevas.sumOf { it.valor })) +
@@ -265,8 +355,8 @@ object SpRecibir {
 
     private fun barrerUi(act: Activity, k: Claves, mnemonic: String, testnet: Boolean, listo: () -> Unit) {
         Thread {
-            refrescarGastadas(act, testnet)
-            val ms = monedas(act, testnet).filter { !it.gastada }
+            refrescarGastadas(act, testnet, k.id)
+            val ms = monedas(act, testnet, k.id).filter { !it.gastada }
             val tasa = ChainInfo.fees(testnet)?.halfHour?.toLong()?.coerceAtLeast(1) ?: 2L
             val destino = try {
                 val libre = HdScanner.scanBranch(mnemonic, 84, 0, testnet).second
@@ -286,7 +376,7 @@ object SpRecibir {
                         .setPositiveButton("Sweep") { _, _ ->
                             Thread {
                                 val r = ChainInfo.broadcast(tx.first, testnet)
-                                if (!r.startsWith("ERROR")) refrescarGastadas(act, testnet)
+                                if (!r.startsWith("ERROR")) refrescarGastadas(act, testnet, k.id)
                                 act.runOnUiThread {
                                     listo()
                                     AlertDialog.Builder(act).setTitle(if (r.startsWith("ERROR")) "Not sent" else "Sent")

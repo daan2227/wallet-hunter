@@ -214,6 +214,7 @@ internal fun MainActivity.buildRecoveryTab(): ScrollView {
             setSingleLine()
             inputType = android.text.InputType.TYPE_CLASS_TEXT or
                         android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            Ui.sinAprender(this)
             // Las 2048 del diccionario: teclear una que no esté hace que la
             // búsqueda no pueda encontrar nada, y antes no avisaba nadie.
             // Las sugerencias con el tema: la lista de serie de Android salía con texto blanco
@@ -668,7 +669,7 @@ internal fun MainActivity.abrirRecoveryAvanzada(palabras: List<String>, objetivo
     val segModo = Ui.subpestanas(this, listOf("Passphrase", "Wrong order", "Fix typos"), 0) { modo = it; pintar() }
     cont.addView(segModo)
     val etPass = EditText(this).apply { hint = "One passphrase per line (word 25)"; setText(""); minLines = 3; textSize = 15f
-        setTextColor(AppTheme.TXT_PRI); setHintTextColor(AppTheme.TXT_SEC) }
+        setTextColor(AppTheme.TXT_PRI); setHintTextColor(AppTheme.TXT_SEC); Ui.sinAprender(this) }
     val info = txt("")
     cont.addView(info); cont.addView(etPass)
     pintar = {

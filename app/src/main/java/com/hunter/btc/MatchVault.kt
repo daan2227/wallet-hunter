@@ -44,7 +44,17 @@ object MatchVault {
     /** Copias que no se pudieron descifrar (la clave del Keystore ya no es la misma). Se apartan, no se borran. */
     private const val PREF_ENC_PERDIDO = "vault_enc_perdido"
     private const val PREF_IV_PERDIDO  = "vault_iv_perdido"
+    /** Desde cuándo no aparece la clave del Keystore (0 = responde). */
+    private const val PREF_FALLA_DESDE = "vault_falla_desde"
+    private const val ESPERA_CLAVE_MS = 24 * 60 * 60_000L
     private const val MAX_ENTRIES = 2000
+
+    /**
+     * Sin la clave del Keystore, ¿se espera (true) o se da por perdida y se aparta el baúl (false)? Apartarlo a la
+     * primera escondía los hallazgos por un fallo pasajero; y la clave nueva que se crea al guardar ocupa el mismo
+     * nombre, así que ya no se podían abrir aunque la vieja volviera. Un reloj que salta atrás no acorta la espera.
+     */
+    fun esperarClave(fallaDesde: Long, ahora: Long): Boolean = fallaDesde <= 0L || ahora - fallaDesde < ESPERA_CLAVE_MS
 
     private fun tieneClave(e: Entry) = e.privHex.isNotEmpty() || e.wif.isNotEmpty() || e.extra.contains("SEED:")
 
@@ -158,12 +168,21 @@ object MatchVault {
         }
         // «La clave no existe» puede ser un fallo pasajero del Keystore: se insiste un poco antes de darlo por
         // perdido (y entonces se aparta la copia, igual que si la etiqueta no cuadra).
+        // Si tampoco así, NO se aparta en el acto: se espera un día entero (ver esperarClave). Mientras, la lectura
+        // da null y los hallazgos nuevos van al buzón, que no necesita el Keystore.
         var k = try { keyExistente() } catch (e: Exception) { null }
         var intentos = 0
         while (k == null && intentos++ < 3) {
             try { Thread.sleep(150) } catch (e: InterruptedException) { break }
             k = try { keyExistente() } catch (e: Exception) { null }
         }
+        val fallaDesde = prefs.getLong(PREF_FALLA_DESDE, 0L)
+        if (k == null && esperarClave(fallaDesde, System.currentTimeMillis())) {
+            if (fallaDesde <= 0L) prefs.edit().putLong(PREF_FALLA_DESDE, System.currentTimeMillis()).commit()
+            android.util.Log.e("MatchVault", "the vault key did not answer: waiting before setting the vault aside")
+            return null
+        }
+        if (k != null && fallaDesde != 0L) prefs.edit().remove(PREF_FALLA_DESDE).commit()
         return try {
             if (k == null) throw javax.crypto.AEADBadTagException("clave del baúl ausente")
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -181,7 +200,7 @@ object MatchVault {
             val ed = prefs.edit()
             if (enSobre) ed.putString("${PREF_ENC_PERDIDO}_$marca", encP).putString("${PREF_IV_PERDIDO}_$marca", ivP)
             else ed.putString("${PREF_ENC_PERDIDO}_$marca", b64e(enc)).putString("${PREF_IV_PERDIDO}_$marca", b64e(iv))
-            ed.remove(PREF_ENC).remove(PREF_IV).remove(PREF_ENC_P).remove(PREF_IV_P).commit()
+            ed.remove(PREF_ENC).remove(PREF_IV).remove(PREF_ENC_P).remove(PREF_IV_P).remove(PREF_FALLA_DESDE).commit()
             Abierto(emptyList(), false)
         } catch (e: Exception) {
             android.util.Log.e("MatchVault", "could not open the vault: ${e.javaClass.simpleName}")
@@ -331,9 +350,40 @@ object MatchVault {
             asegurarBuzon(ctx)
             val a = abrir(ctx) ?: return
             recogidas = integrar(ctx, a).second
+            try { recuperarApartadas(ctx) } catch (e: Exception) { RegistroFallos.anotar("MatchVault.recuperarApartadas", e) }
         }
         // Lo recogido también entra en la cartera si el ajuste lo pide (necesitaba la sesión, que ahora hay).
         for (e in recogidas) alGuardar(ctx, e)
+    }
+
+    /**
+     * Vuelve a probar las copias apartadas. Las que ahora se abren se juntan con el baúl, y sólo se borran cuando,
+     * releído, el baúl ya tiene todas sus entradas. Las demás se quedan como estaban.
+     */
+    private fun recuperarApartadas(ctx: Context) {
+        val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val marcas = prefs.all.keys.filter { it.startsWith(PREF_ENC_PERDIDO) }.map { it.removePrefix(PREF_ENC_PERDIDO) }
+        if (marcas.isEmpty()) return
+        val dek = WalletManager.claveDeBoveda() ?: return
+        val k = keyExistente() ?: return
+        fun huella(e: Entry) = e.addr + "|" + e.privHex.ifEmpty { e.wif }
+        for (m in marcas) {
+            val enc = prefs.getString(PREF_ENC_PERDIDO + m, null) ?: continue
+            val iv = prefs.getString(PREF_IV_PERDIDO + m, null) ?: continue
+            val salvadas = try {
+                // Se apartaron tal como estaban: en el sobre del código o sólo bajo el Keystore.
+                val (iv2, enc2) = SeedEnvelope.abrir(dek, b64d(enc), b64d(iv))?.let { SeedEnvelope.desempaquetar(it) } ?: (b64d(iv) to b64d(enc))
+                val c = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.DECRYPT_MODE, k, GCMParameterSpec(128, iv2)) }
+                fromJson(JSONArray(String(c.doFinal(enc2), Charsets.UTF_8)))
+            } catch (e: Exception) { continue }     // sigue ilegible
+            val actual = leer(ctx) ?: return
+            val hay = actual.mapTo(HashSet()) { huella(it) }
+            val faltan = salvadas.filter { huella(it) !in hay }
+            if (faltan.isNotEmpty()) write(ctx, recortar(actual + faltan), seguro = true)
+            val dentro = leer(ctx)?.mapTo(HashSet()) { huella(it) } ?: return
+            if (salvadas.filter { tieneClave(it) }.all { huella(it) in dentro })
+                prefs.edit().remove(PREF_ENC_PERDIDO + m).remove(PREF_IV_PERDIDO + m).commit()
+        }
     }
 
     /** ¿Hay una copia del baúl que no se pudo descifrar y quedó apartada? */
@@ -368,8 +418,9 @@ object MatchVault {
     /**
      * Añade evitando duplicados por dirección; los más recientes primero.
      *
-     * @throws IllegalStateException si el baúl tiene contenido y no se puede
-     *   abrir: escribir encima lo borraría.
+     * Si el baúl tiene contenido y no se puede abrir, escribir encima lo borraría: va al buzón.
+     *
+     * @throws IllegalStateException si tampoco hay buzón.
      */
     @Synchronized
     fun add(ctx: Context, entries: List<Entry>, seguro: Boolean = true): Int {
@@ -377,7 +428,7 @@ object MatchVault {
         // Con código y la sesión cerrada (pantalla apagada, app en segundo plano) el baúl no se puede abrir: el
         // hallazgo va al buzón, cifrado para una clave pública, y entra en el baúl al desbloquear.
         if (bloqueado(ctx)) return aBuzon(ctx, entries)
-        val current = leer(ctx) ?: throw IllegalStateException("vault locked")
+        val current = leer(ctx) ?: return aBuzon(ctx, entries)
         val known = current.mapTo(HashSet()) { it.addr }
         val clavesConocidas = current.mapNotNullTo(HashSet()) { it.privHex.ifEmpty { null } }
         // Un hallazgo sin dirección (no se pudo derivar) SE GUARDA si trae clave:
@@ -464,6 +515,7 @@ object MatchVault {
         val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val ed = prefs.edit()
         ed.remove(BUZON_ITEMS)                                // pendientes sin integrar
+        ed.remove(PREF_FALLA_DESDE)
         for (k in prefs.all.keys.toList())                   // copias apartadas (ilegibles)
             if (k.startsWith(PREF_ENC_PERDIDO) || k.startsWith(PREF_IV_PERDIDO)) ed.remove(k)
         ed.commit()
@@ -625,7 +677,8 @@ object MatchVault {
             val cerrado = bloqueado(ctx)
             add(ctx, listOf(e), seguro = true)
             if (cerrado) return true   // quedó en el buzón cifrado; entra al baúl al desbloquear
-            val ok = leer(ctx)?.any { it.addr == e.addr } == true
+            // add() no lanzó y el baúl no se abre: quedó en el buzón (repetirlo lo llenaría de duplicados).
+            val ok = (leer(ctx) ?: return true).any { it.addr == e.addr }
             if (ok) alGuardar(ctx, e)
             ok
         } catch (t: Throwable) {
@@ -656,9 +709,9 @@ object MatchVault {
             add(ctx, listOf(Entry(ts = System.currentTimeMillis(), source = source, addr = addr, wif = wif,
                 privHex = claveHex, btc = 0.0, extra = extra, checkedTs = 0L)), seguro = true)
             if (cerrado) return true
-            val dentro = leer(ctx)?.any {
+            val dentro = (leer(ctx) ?: return true).any {      // null: quedó en el buzón, como arriba
                 it.privHex.equals(claveHex, ignoreCase = true) || (addr.isNotEmpty() && it.addr == addr)
-            } == true
+            }
             if (dentro) alGuardar(ctx, Entry(System.currentTimeMillis(), source, addr, wif, claveHex, 0.0, extra, 0L))
             dentro
         } catch (t: Throwable) {

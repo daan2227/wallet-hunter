@@ -482,8 +482,12 @@ object WalletManager {
         if (!PoliticaPin.vale(pin)) return false
         val prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val hayPin = hasPin(ctx)
+        // Sin código a propósito y con la sesión olvidada (un bloqueo, un fallo del Keystore): se intenta reabrir.
+        if (!hayPin) entrarSinPin(ctx)
         val antigua = claveSemilla
-        if (hayPin && antigua == null) return false
+        // dekExiste y no hasPin: sin código TAMBIÉN hay semillas selladas (con la clave de «sin PIN»). Seguir sin
+        // esa clave guardaba el código nuevo y dejaba las semillas cerradas con la vieja: no se abrían nunca más.
+        if (dekExiste(ctx) && antigua == null) return false
         val salt = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }
         // Argon2id pide 32 MiB seguidos: sin memoria, no se cambia nada (un OutOfMemoryError no es una Exception).
         val nueva = try { claveDeCodigo(pin, salt, KDF_ARGON, PBKDF2_ITER_NUEVO) }
@@ -1134,8 +1138,11 @@ object WalletManager {
             val wifs = leerWifs(ctx) ?: return null
             val watchers = listWatchers(ctx)
             val matches = MatchVault.listaONull(ctx) ?: return null
+            val descriptores = CarterasExternas.listaONull(ctx) ?: return null
+            val fraseLn = if (Ln.existe(ctx)) (Ln.fraseGuardada(ctx) ?: return null) else null
+            val sp = SpRecibir.exportar(ctx)
             if (wallets.isEmpty() && mainSeed == null && wifs.isEmpty() &&
-                watchers.isEmpty() && matches.isEmpty())
+                watchers.isEmpty() && matches.isEmpty() && descriptores.isEmpty() && fraseLn == null && sp.length() == 0)
                 return null
 
             val backupData = org.json.JSONArray()
@@ -1171,6 +1178,9 @@ object WalletManager {
                 if (wifArr.length() > 0)   put("wifs",     wifArr)
                 if (watchArr.length() > 0) put("watchers", watchArr)
                 if (matches.isNotEmpty())  put("matches",  MatchVault.toJson(matches))
+                if (descriptores.isNotEmpty()) put("descriptors", CarterasExternas.aJson(descriptores))
+                if (fraseLn != null) put("lightning_seed", fraseLn)
+                if (sp.length() > 0) put("silent_payments", sp)
                 val ors = origenes(ctx)
                 if (ors.isNotEmpty()) put("origins", org.json.JSONObject(ors))
             }.toString()
@@ -1231,6 +1241,8 @@ object WalletManager {
             // ANTES de tocar nada, para no dejar una restauración a medias.
             if ((wallets.length() > 0 || root.optString("main_seed", "").isNotEmpty()) &&
                 !claveSemillaLista()) return RESTAURAR_SIN_SESION
+            val fraseLn = root.optString("lightning_seed", "")
+            if (fraseLn.isNotEmpty() && !Ln.existe(ctx) && claveDeBoveda() == null) return RESTAURAR_SIN_SESION
             // Las WIF se escriben reescribiendo la lista entera: si no se pueden
             // leer las que hay, se para aquí, antes de tocar nada. Antes se
             // saltaban a mitad de la restauración y se devolvía "restaurado".
@@ -1301,6 +1313,11 @@ object WalletManager {
                 count += MatchVault.add(ctx, MatchVault.fromJson(arr))
             }
 
+            root.optJSONArray("descriptors")?.let { count += CarterasExternas.restaurar(ctx, it) }
+            root.optJSONObject("silent_payments")?.let { count += SpRecibir.importar(ctx, it) }
+            // Nunca pisa el nodo que ya haya en este móvil (la pantalla lo avisa antes de restaurar).
+            if (fraseLn.isNotEmpty() && Ln.restaurar(ctx, fraseLn)) count++
+
             count
         } catch (e: Exception) { -1 }
     }
@@ -1313,7 +1330,10 @@ object WalletManager {
         val hasMainSeed: Boolean,
         val wifs:      Int,
         val watchers:  Int,
-        val matches:   Int
+        val matches:   Int,
+        val descriptores: Int = 0,
+        val silentPayments: Int = 0,
+        val lightning: Boolean = false
     )
 
     /**
@@ -1337,7 +1357,10 @@ object WalletManager {
                 hasMainSeed = root.optString("main_seed", "").isNotEmpty(),
                 wifs        = root.optJSONArray("wifs")?.length() ?: 0,
                 watchers    = root.optJSONArray("watchers")?.length() ?: 0,
-                matches     = root.optJSONArray("matches")?.length() ?: 0
+                matches     = root.optJSONArray("matches")?.length() ?: 0,
+                descriptores = root.optJSONArray("descriptors")?.length() ?: 0,
+                silentPayments = root.optJSONObject("silent_payments")?.let { SpRecibir.contar(it) } ?: 0,
+                lightning   = root.optString("lightning_seed", "").isNotEmpty()
             )
         } catch (e: Exception) { null }
     }

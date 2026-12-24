@@ -499,6 +499,7 @@ class PubkeyToolsActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT)
         }
+        Ui.sinAprender(e)   // en casi todos se escriben claves o frases
         root.addView(e); return e
     }
 
@@ -1688,9 +1689,9 @@ class PubkeyToolsActivity : Activity() {
         val etKey = entrada("64-hex or K/L WIF")
         root.addView(rotulo("Destination address"))
         val etTo = entrada("where to send everything")
-        root.addView(rotulo("Fee (sats)"))
+        root.addView(rotulo("Fee rate (sat/vB) — empty = about 30 minutes"))
         val etFee = EditText(this).apply {
-            setText("500"); inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            hint = "auto"; setHintTextColor(AppTheme.TXT_MUTED); inputType = android.text.InputType.TYPE_CLASS_NUMBER
             textSize = AppTheme.SP_CAPTION; setTextColor(AppTheme.TXT_PRI); typeface = AppTheme.mono(context)
             background = Ui.cardBg(AppTheme.R_INNER, AppTheme.BG_ELEV, context)
             setPadding(dp(14), dp(10), dp(14), dp(10))
@@ -1704,7 +1705,10 @@ class PubkeyToolsActivity : Activity() {
             if (sweepCorriendo) return@boton
             val hx = hexClave(etKey.text.toString())
             val to = etTo.text.toString().trim()
-            val fee = etFee.text.toString().toLongOrNull() ?: 500L
+            val tasaTxt = etFee.text.toString().trim()
+            val tasaPedida = tasaTxt.toLongOrNull()
+            if (tasaTxt.isNotEmpty() && (tasaPedida == null || tasaPedida !in 1..ChainInfo.TARIFA_MAX.toLong())) {
+                Toast.makeText(this, "The fee rate must be between 1 and ${ChainInfo.TARIFA_MAX} sat/vB", Toast.LENGTH_LONG).show(); return@boton }
             if (hx.isBlank()) { Toast.makeText(this, "Invalid private key", Toast.LENGTH_SHORT).show(); return@boton }
             // Un 5… se convertía en su WIF comprimido y se barría la dirección
             // comprimida, que no es donde están sus fondos: decía "sin fondos".
@@ -1715,6 +1719,7 @@ class PubkeyToolsActivity : Activity() {
                 return@boton
             }
             if (BtcAddress.validate(to, false) !is BtcAddress.Result.Valid) { Toast.makeText(this, "Invalid destination", Toast.LENGTH_SHORT).show(); return@boton }
+            fun parar(motivo: String) = runOnUiThread { sweepCorriendo = false; btn.text = "Prepare sweep"; tvEstado.text = motivo }
             sweepCorriendo = true; btn.text = "…"; tvEstado.text = "Reading UTXOs…"
             Thread {
                 if (!PinAuthHelper.codigoParaFirmar(this@PubkeyToolsActivity)) {
@@ -1734,17 +1739,29 @@ class PubkeyToolsActivity : Activity() {
                 if (utxoStr == null) { runOnUiThread { sweepCorriendo = false; btn.text = "Prepare sweep"; tvEstado.text = "No network." }; return@Thread }
                 try {
                     val a = org.json.JSONArray(utxoStr); var total = 0L
+                    if (a.length() == 0) { parar("No funds on ${addr.take(12)}…"); return@Thread }
+                    val tasa = tasaPedida ?: ChainInfo.fees()?.halfHour?.toLong()?.takeIf { it in 1..ChainInfo.TARIFA_MAX.toLong() }
+                    if (tasa == null) { parar("Could not get the current fee rates: type one."); return@Thread }
+                    val spk = (BtcAddress.validate(addr, false) as? BtcAddress.Result.Valid)?.let { BtcAddress.scriptPubKey(it.info) }
+                    if (spk == null) { parar("Only compressed P2PKH keys are supported here."); return@Thread }
+                    // El importe sale de la transacción anterior, comprobada con su hash, no de lo que diga la
+                    // lista: la firma P2PKH no lo cubre y un importe falso se pagaría en comisión (ver Barrido).
+                    val anteriores = HashMap<String, String?>()
                     val arr = org.json.JSONArray()
                     for (i in 0 until a.length()) {
-                        val u = a.getJSONObject(i); val v = u.optLong("value", 0); total += v
-                        arr.put(org.json.JSONObject().put("txid", u.getString("txid"))
-                            .put("vout", u.getInt("vout")).put("amount", v))
+                        val u = a.getJSONObject(i); val id = u.getString("txid"); val vout = u.getInt("vout")
+                        val raw = anteriores.getOrPut(id) { ChainApi.get("/tx/$id/hex") }
+                        if (raw == null) { parar("Could not fetch a previous transaction to check the amounts. Nothing was signed."); return@Thread }
+                        val v = Barrido.importe(raw, id, vout, spk)
+                        if (v == null || v != u.optLong("value", 0)) {
+                            parar("The server's data about a coin does not match its transaction. Nothing was signed."); return@Thread }
+                        total += v
+                        arr.put(org.json.JSONObject().put("txid", id).put("vout", vout).put("amount", v))
                     }
+                    val fee = Barrido.comision(a.length(), to, tasa)
                     val envio = total - fee
-                    if (a.length() == 0 || envio <= 0) {
-                        runOnUiThread { sweepCorriendo = false; btn.text = "Prepare sweep"
-                            tvEstado.text = if (a.length() == 0) "No funds on ${addr.take(12)}…" else "Fee is larger than the balance." }; return@Thread
-                    }
+                    if (envio < CoinSelector.polvoDe(to)) {
+                        parar("The balance (${satsABtc(total)}) does not cover the fee of $fee sats at $tasa sat/vB."); return@Thread }
                     val req = org.json.JSONObject().put("wif", wif).put("utxos", arr)
                         .put("to", to).put("amount", envio).put("fee", fee).put("locktime", tip)
                     val raw = try { HunterEngine.buildAndSignTx(req.toString()) } catch (e: Throwable) { "ERROR:build" }
@@ -1758,7 +1775,7 @@ class PubkeyToolsActivity : Activity() {
                         tvEstado.text = "Ready: ${satsABtc(envio)} to ${to.take(14)}…"
                         androidx.appcompat.app.AlertDialog.Builder(this)
                             .setTitle("Broadcast sweep?")
-                            .setMessage("Send ${satsABtc(envio)} (fee ${fee} sats) to\n$to\n\nThis is irreversible.")
+                            .setMessage("Send ${satsABtc(envio)} (fee $fee sats, $tasa sat/vB) to\n$to\n\nThis is irreversible.")
                             .setNegativeButton("Cancel", null)
                             .setPositiveButton("Broadcast") { _, _ ->
                                 tvEstado.text = "Broadcasting…"

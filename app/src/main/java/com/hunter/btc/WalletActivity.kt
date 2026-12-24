@@ -4052,6 +4052,7 @@ class WalletActivity : FragmentActivity() {
             minHeight = dp(48)
             typeface = AppTheme.mono(context)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            Ui.sinAprender(this)
         }
         sheet.addView(etWif)
         // Sólo para una clave en hex: la WIF ya dice si es comprimida o no.
@@ -4703,6 +4704,7 @@ class WalletActivity : FragmentActivity() {
             hint = "Word #${n + 1}"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or
                         InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+            Ui.sinAprender(this)
         }
         val et1 = campo(p1); val et2 = campo(p2)
         hoja.addView(et1); hoja.addView(et2)
@@ -4784,6 +4786,7 @@ class WalletActivity : FragmentActivity() {
             }
             setPadding(dp(14), dp(14), dp(14), dp(14)); textSize = AppTheme.SP_BODY; minLines = 3; maxLines = 6
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            Ui.sinAprender(this)
             typeface = AppTheme.mono(context)
         }
         layout.addView(etSeed)
@@ -4863,6 +4866,7 @@ class WalletActivity : FragmentActivity() {
         val etPassphrase2 = EditText(this).apply {
             hint = "Repeat the passphrase"
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            Ui.sinAprender(this)
             setTextColor(TXT_PRI); setHintTextColor(TXT_MUTED)
             background = GradientDrawable().apply { setColor(BG_ELEV); cornerRadius = dp(AppTheme.R_INNER).toFloat() }
             setPadding(dp(14), dp(12), dp(14), dp(12))
@@ -4871,6 +4875,7 @@ class WalletActivity : FragmentActivity() {
         }
         val etPassphrase = EditText(this).apply {
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            Ui.sinAprender(this)
             hint = "Passphrase (optional, the 25th word)"
             setTextColor(TXT_PRI); setHintTextColor(TXT_MUTED)
             background = GradientDrawable().apply { setColor(BG_ELEV); cornerRadius = dp(AppTheme.R_INNER).toFloat() }
@@ -5028,6 +5033,7 @@ class WalletActivity : FragmentActivity() {
     private fun campoSecreto(pista: String) = Ui.input(this, pista).apply {
         inputType = android.text.InputType.TYPE_CLASS_TEXT or
                     android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+        Ui.sinAprender(this)
         layoutParams = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = dp(10) }
@@ -5127,8 +5133,9 @@ class WalletActivity : FragmentActivity() {
 
         if (copias.isEmpty()) {
             b.setMessage("No backup yet.\n\nA backup holds the seeds, " +
-                         "the WIFs, the watchers and the vault finds, encrypted with " +
-                         "a password of its own. The ${BackupStore.MAX_KEPT} most recent ones are kept.")
+                         "the WIFs, the watch-only addresses and descriptors (multisig, inheritance, savings " +
+                         "vaults), the Silent Payments found, the Lightning node's words and the vault finds, " +
+                         "encrypted with a password of its own. It does NOT hold Lightning channel state. The ${BackupStore.MAX_KEPT} most recent ones are kept.")
         } else {
             val items = copias.map {
                 "${BackupStore.humanDate(it.createdAt)}  ·  ${BackupStore.humanSize(it.bytes)}"
@@ -5231,6 +5238,9 @@ class WalletActivity : FragmentActivity() {
                 appendLine("WIF keys: ${resumen.wifs}")
                 appendLine("Watch-only: ${resumen.watchers}")
                 appendLine("Finds: ${resumen.matches}")
+                appendLine("Descriptors: ${resumen.descriptores}")
+                appendLine("Silent Payments: ${resumen.silentPayments}")
+                appendLine("Lightning words: ${if (resumen.lightning) "yes (without channel state)" else "no"}")
                 if (resumen.version < 2) {
                     appendLine()
                     appendLine("Old backup: wallets only. The main seed, " +
@@ -5264,8 +5274,14 @@ class WalletActivity : FragmentActivity() {
                 // lado de la que haya (WalletManager.agregarSeed). El aviso
                 // de antes decía lo contrario.
                 .setMessage("It will be added to what you have: ${resumen.wallets} wallet(s), " +
-                            "${resumen.wifs} WIF, ${resumen.watchers} watch-only and " +
+                            "${resumen.wifs} WIF, ${resumen.watchers} watch-only, " +
+                            "${resumen.descriptores} descriptor(s), ${resumen.silentPayments} Silent Payment(s) and " +
                             "${resumen.matches} find(s)." +
+                            (if (!resumen.lightning) "" else if (Ln.existe(this))
+                                " This phone already has a Lightning node: the backup's Lightning words will NOT replace it, " +
+                                "so do not delete this backup if they are different."
+                             else " The Lightning node's words are restored too: they recover its on-chain money, not what " +
+                                  "is in channels. Do not run the same node on two phones.") +
                             (if (resumen.hasMainSeed) " Its main seed goes next to yours, " +
                                                       "without replacing it." else "") +
                             " Nothing you have is deleted." +

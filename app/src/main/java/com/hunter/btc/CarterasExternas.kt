@@ -17,14 +17,34 @@ object CarterasExternas {
 
     private fun p(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    fun lista(ctx: Context): List<Entrada> = try {
+    fun lista(ctx: Context): List<Entrada> = listaONull(ctx) ?: emptyList()
+
+    /** Como [lista], pero null si hay algo guardado y no se pudo leer (para no hacer copias incompletas). */
+    fun listaONull(ctx: Context): List<Entrada>? = try {
         val a = JSONArray(p(ctx).getString(K, "[]"))
         (0 until a.length()).map { a.getJSONObject(it).let { o -> Entrada(o.getString("id"), o.getString("nombre"), o.getString("desc")) } }
-    } catch (e: Exception) { RegistroFallos.anotar("CarterasExternas.lista", e); emptyList() }
+    } catch (e: Exception) { RegistroFallos.anotar("CarterasExternas.lista", e); null }
 
     private fun guardar(ctx: Context, l: List<Entrada>) {
+        p(ctx).edit().putString(K, aJson(l).toString()).apply()
+    }
+
+    fun aJson(l: List<Entrada>): JSONArray {
         val a = JSONArray(); l.forEach { a.put(JSONObject().put("id", it.id).put("nombre", it.nombre).put("desc", it.descriptor)) }
-        p(ctx).edit().putString(K, a.toString()).apply()
+        return a
+    }
+
+    /** Añade los de una copia que no estén ya y se entiendan. Devuelve cuántos. */
+    fun restaurar(ctx: Context, a: JSONArray): Int {
+        val hay = lista(ctx).mapTo(HashSet()) { it.descriptor }
+        var n = 0
+        for (i in 0 until a.length()) {
+            val o = a.optJSONObject(i) ?: continue
+            val d = o.optString("desc")
+            if (d.isEmpty() || d in hay || motorDe(d).first == null) continue
+            anadir(ctx, o.optString("nombre"), d); hay.add(d); n++
+        }
+        return n
     }
 
     fun anadir(ctx: Context, nombre: String, descriptor: String): String {

@@ -207,7 +207,8 @@ class VaultActivity : AppCompatActivity() {
         if (MatchVault.hayCopiaIlegible(this)) contenido.addView(Ui.card(this, topGap = 12).apply {
             addView(texto("An older copy could not be decrypted", AppTheme.SP_BODY, AppTheme.WARN, AppTheme.bold(this@VaultActivity)))
             addView(texto("The phone's key that protected it is no longer the same (for example after a restore). " +
-                          "The old copy is kept aside, not deleted. Restore your finds from a backup file.",
+                          "The old copy is kept aside, not deleted, and the app tries to open it again every time you " +
+                          "unlock. Meanwhile, restore your finds from a backup file.",
                           AppTheme.SP_CAPTION, AppTheme.TXT_SEC).apply { setPadding(0, dp(4), 0, 0); setLineSpacing(0f, 1.25f) })
         })
         if (!WalletManager.hasPin(this)) contenido.addView(Ui.card(this, topGap = 12).apply {
