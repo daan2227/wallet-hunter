@@ -89,7 +89,7 @@ object ChainApi {
     /** Tope de lo que se lee de una respuesta: un servidor podía mandar cientos de MB. */
     private const val MAX_CUERPO = 8 * 1024 * 1024
 
-    private fun leerAcotado(ent: java.io.InputStream, max: Int = MAX_CUERPO): String {
+    internal fun leerAcotado(ent: java.io.InputStream, max: Int = MAX_CUERPO): String {
         val out = java.io.ByteArrayOutputStream()
         val buf = ByteArray(16 * 1024)
         ent.use {

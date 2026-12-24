@@ -130,9 +130,12 @@ object SpRecibir {
 
     // ── Servidor ──
 
+    /** Los tweaks o las salidas de un bloque lleno son unos pocos MB. */
+    private const val MAX_RESPUESTA = 16 * 1024 * 1024
+
     private fun get(url: String): String? = try {
         val c = RedPrivada.abrir(url); c.connectTimeout = 15_000; c.readTimeout = 30_000
-        try { if (c.responseCode == 200) c.inputStream.bufferedReader().use { it.readText() } else null } finally { c.disconnect() }
+        try { if (c.responseCode == 200) ChainApi.leerAcotado(c.inputStream, MAX_RESPUESTA) else null } finally { c.disconnect() }
     } catch (e: Exception) { null }
 
     /** Los tweaks de un bloque; lista vacía si no hay; null si el servidor no responde. */
@@ -173,6 +176,28 @@ object SpRecibir {
         if (e.length != 64 || g.length != 64) return null
         val gp = HunterEngine.ec("pub", g, "").ifEmpty { return null }
         return Claves(e, gp, g)
+    }
+
+    /** Lo que queda sin barrer de esta semilla, en sat, según el último escaneo: el saldo normal no lo cuenta. */
+    fun sinGastar(ctx: Context, mnemonic: String, testnet: Boolean): Long {
+        migrar(ctx, testnet)
+        val k = claves(mnemonic, testnet) ?: return 0L
+        return monedas(ctx, testnet, k.id).filter { !it.gastada }.sumOf { it.valor }
+    }
+
+    /** Quita lo guardado de esta semilla en las dos redes (al borrar su cartera). */
+    fun olvidar(ctx: Context, mnemonic: String) {
+        val ed = p(ctx).edit()
+        for (t in listOf(false, true)) claves(mnemonic, t)?.let { k ->
+            ed.remove("monedas_${ambito(t, k.id)}").remove("ultima_${ambito(t, k.id)}") }
+        ed.commit()
+    }
+
+    /** Quita todo menos el servidor elegido. */
+    fun olvidarTodo(ctx: Context) {
+        val ed = p(ctx).edit()
+        p(ctx).all.keys.filter { !it.startsWith("srv_") }.forEach { ed.remove(it) }
+        ed.commit()
     }
 
     fun direccion(k: Claves, testnet: Boolean): String =

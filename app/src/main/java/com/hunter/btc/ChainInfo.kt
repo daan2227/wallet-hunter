@@ -131,6 +131,10 @@ object ChainInfo {
     /** ¿El importe de esta moneda viene de una fuente en la que se confía (Esplora)? */
     fun fuenteFiable(u: JSONObject): Boolean = u.optString("src") == "esplora"
 
+    /** ¿El rechazo dice que la transacción ya estaba en el nodo (en espera o en un bloque)? */
+    internal fun yaEstaba(motivo: String): Boolean =
+        Regex("already|in mempool|in block", RegexOption.IGNORE_CASE).containsMatchIn(motivo)
+
     /**
      * Difunde la transacción firmada.
      *
@@ -158,9 +162,7 @@ object ChainInfo {
                 // Un servidor que ya la tiene (el envío anterior llegó pero la
                 // respuesta se perdió por tiempo) dice "ya está": eso es un éxito,
                 // y mostrarlo como error hacía reenviar y confundía al usuario.
-                val yaEsta = Regex("already|txn-already|in mempool|in block", RegexOption.IGNORE_CASE)
-                    .containsMatchIn(r.motivo)
-                if (yaEsta) Psbt.txidDeRaw(rawHex)?.let { return it }
+                if (yaEstaba(r.motivo)) Psbt.txidDeRaw(rawHex)?.let { return it }
                 // Un rechazo es definitivo: todos los nodos aplican las mismas
                 // reglas, así que reintentarlo por Electrum daría lo mismo.
                 return "ERROR: ${r.motivo}"
@@ -168,7 +170,11 @@ object ChainInfo {
             ChainApi.Envio.SinRespuesta -> {}
         }
         val porElectrum = ElectrumClient.broadcast(rawHex, testnet)
-        if (porElectrum != null) return porElectrum
+        if (porElectrum != null) {
+            // Igual que arriba: "ya la tengo" es un éxito, también si lo dice un servidor Electrum.
+            if (porElectrum.startsWith("ERROR") && yaEstaba(porElectrum)) Psbt.txidDeRaw(rawHex)?.let { return it }
+            return porElectrum
+        }
         // Ni la API ni Electrum respondieron: se prueba directamente contra nodos de la
         // red por P2P (sólo mainnet). No depende de ningún servidor concreto.
         if (!testnet) {

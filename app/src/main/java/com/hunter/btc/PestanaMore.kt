@@ -432,13 +432,19 @@ internal fun MainActivity.buildMoreTab(): ScrollView {
             .setTitle(titulo).setMessage(msg)
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Delete") { _, _ ->
-                try { hacer() } catch (e: Throwable) {
-                    Toast.makeText(this, "Could not complete", Toast.LENGTH_SHORT).show()
+                // Con el código (sin huella): un móvil desbloqueado en otras manos no basta para borrarlo todo.
+                PinAuthHelper.show(this, autoBiometric = false) { ok ->
+                    if (ok) try { hacer() } catch (e: Throwable) {
+                        RegistroFallos.anotar("PestanaMore.wipe", e)
+                        Toast.makeText(this, "Could not complete", Toast.LENGTH_SHORT).show()
+                    }
                 }
             }.show()
     }
     fila(app, R.drawable.ic_warning, "Wipe data", "Erase finds, wallet, or everything", null) {
-        val op = arrayOf("Finds vault", "Wallet (keys, wallets, watch-only)", "Everything — reset the app")
+        val conLn = Ln.existe(this)
+        val op = arrayOf("Finds vault", "Wallet (keys, wallets, watch-only)", "Everything — reset the app") +
+            (if (conLn) arrayOf("Lightning node") else emptyArray())
         androidx.appcompat.app.AlertDialog.Builder(this)
             .setTitle("Wipe data")
             .setItems(op) { _, which -> when (which) {
@@ -448,14 +454,28 @@ internal fun MainActivity.buildMoreTab(): ScrollView {
                     MatchVault.borrarTodo(this); Toast.makeText(this, "Finds vault erased", Toast.LENGTH_SHORT).show()
                 }
                 1 -> confirmarWipe("Delete the wallet?",
-                        "Erases your seed, every wallet, your WIF keys and watch-only addresses. Permanent and " +
-                        "cannot be undone. Your PIN and your finds vault stay.") {
+                        "Erases your seed, every wallet, your WIF keys, watch-only addresses and descriptors, Silent " +
+                        "Payments, labels and the remote Lightning (NWC) link. Permanent and cannot be undone. Your PIN " +
+                        "and your finds vault stay." +
+                        (if (conLn) " The Lightning node on this phone also stays: it has its own entry in this list." else "")) {
                     WalletManager.borrarCartera(this); Toast.makeText(this, "Wallet erased", Toast.LENGTH_SHORT).show()
                 }
                 2 -> confirmarWipe("Reset the whole app?",
                         "Erases EVERYTHING on this phone — wallet, keys, finds, PIN, settings and logs — and " +
-                        "restarts the app. There is no undo, and no backup is made first.") {
+                        "restarts the app. There is no undo, and no backup is made first." +
+                        (if (conLn) " It includes the Lightning node: money in open channels would be lost." else "")) {
                     getSystemService(ActivityManager::class.java)?.clearApplicationUserData()
+                }
+                3 -> confirmarWipe("Delete the Lightning node?",
+                        "Erases its 24 words and the state of its channels. Money in open channels is LOST, and the " +
+                        "on-chain money too unless you wrote the words down. Close the channels and send everything " +
+                        "out first. Permanent and cannot be undone.") {
+                    Toast.makeText(this, "Erasing…", Toast.LENGTH_SHORT).show()
+                    Thread {
+                        val bien = try { Ln.borrar(this) } catch (e: Throwable) { RegistroFallos.anotar("PestanaMore: Ln.borrar", e); false }
+                        runOnUiThread { Toast.makeText(this, if (bien) "Lightning node erased"
+                            else "Could not erase the Lightning node completely. Try again.", Toast.LENGTH_LONG).show() }
+                    }.start()
                 }
             } }
             .setNegativeButton("Cancel", null)

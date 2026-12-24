@@ -3200,7 +3200,7 @@ class WalletActivity : FragmentActivity() {
                         // Derivación de la dirección de origen: sólo si hay semilla (una WIF no tiene
                         // huella del maestro). Sin ella el firmador externo no reconoce la entrada.
                         val rutaOrigen = if (isWifMode) null else rutaDeClave(fromKey)
-                        val derivacion: Psbt.Derivacion? = rutaOrigen?.let { ruta ->
+                        fun derivacionDe(rutaClave: String?): Psbt.Derivacion? = rutaClave?.let { ruta ->
                             HunterEngine.infoDeRuta(mnemonic, ruta, isTestnet).split('|').takeIf { it.size == 2 }?.let { p ->
                                 fun hexBytes(h: String) = ByteArray(h.length / 2) { h.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
                                 val pub = hexBytes(p[0])
@@ -3212,6 +3212,7 @@ class WalletActivity : FragmentActivity() {
                                     tapInterna = if (fromKey.startsWith("p2tr")) pub.copyOfRange(1, 33) else null)
                             }
                         }
+                        val derivacion = derivacionDe(rutaOrigen)
                         val entradas = plan.chosen.map { u ->
                             val previa = if (!legacy) null else {
                                 val hex = ChainApi.get("/tx/${u.optString("txid")}/hex", isTestnet)?.trim()
@@ -3220,7 +3221,12 @@ class WalletActivity : FragmentActivity() {
                             }
                             Psbt.EntradaPsbt(u.optLong("value", 0L), spk, previa, derivacion)
                         }
-                        val psbt = Psbt.crear(sinFirmar, entradas)
+                        // El cambio, si lo hay, es la última salida: con su derivación el firmador lo reconoce
+                        // como propio en vez de enseñarlo como un pago a un desconocido.
+                        val nSalidas = Psbt.parseTx(Descriptor.bytes(sinFirmar)).outs.size
+                        val cambio = if (derivacion == null || nSalidas != 2 + extras.size) null
+                                     else if (changePath != null) derivacionDe(changePath) else derivacion
+                        val psbt = Psbt.crear(sinFirmar, entradas, if (cambio == null) emptyMap() else mapOf(nSalidas - 1 to cambio))
                         runOnUiThread {
                             tvStatus.text = "PSBT ready. Share it to sign on the other device."
                             tvStatus.setTextColor(GREEN); btnSend.isEnabled = true
@@ -4421,10 +4427,14 @@ class WalletActivity : FragmentActivity() {
                                 ultimoSaldoSat == 0L -> append("Its balance is 0. ")
                                 else -> append("Its balance has not been checked. If it might hold funds, move them out first. ")
                             }
+                            val sp = if (isWifMode || mnemonic.isEmpty()) 0L else try { SpRecibir.sinGastar(this@WalletActivity, mnemonic, isTestnet) }
+                                     catch (e: Exception) { RegistroFallos.anotar("WalletActivity.borrar: Silent Payments", e); 0L }
+                            if (sp > 0) append("It also has %.8f BTC received with Silent Payments, not included in that balance. ".format(sp / 1e8))
                             append("Make sure you have a copy of the key: this cannot be undone.")
                         }
                         AlertDialog.Builder(this).setTitle("Delete the wallet?").setMessage(aviso)
-                            .setPositiveButton("Delete") { _, _ ->
+                            .setPositiveButton("Delete") { _, _ -> PinAuthHelper.show(this, autoBiometric = false) { ok ->
+                                if (!ok) return@show
                                 // Sólo se borra lo que está en pantalla, y se comprueba
                                 // antes: con un id o un modo desfasados se borraba OTRA
                                 // cartera, sin vuelta atrás.
@@ -4454,10 +4464,12 @@ class WalletActivity : FragmentActivity() {
                                 if (!borrado) {
                                     Toast.makeText(this, "Could not match this wallet to what is stored. Nothing was deleted.",
                                         Toast.LENGTH_LONG).show()
-                                    return@setPositiveButton
+                                    return@show
                                 }
+                                if (!isWifMode) try { SpRecibir.olvidar(this, mnemonic) }
+                                    catch (e: Exception) { RegistroFallos.anotar("WalletActivity.borrar: Silent Payments", e) }
                                 finish()
-                            }
+                            } }
                             .setNegativeButton("Cancel", null).show()
                     }
                 }
@@ -5295,7 +5307,8 @@ class WalletActivity : FragmentActivity() {
                         val count = WalletManager.importBackup(this, pin, data)
                         runOnUiThread {
                             if (count >= 0) {
-                                Toast.makeText(this, "$count item(s) restored", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(this, if (count == 0) "Nothing new: this phone already had everything in the backup"
+                                    else "$count item(s) restored", Toast.LENGTH_SHORT).show()
                                 buildUI()
                             } else if (count == WalletManager.RESTAURAR_SIN_SESION) {
                                 Toast.makeText(this, "Unlock with your PIN first: the backup has seeds. Nothing was restored.",

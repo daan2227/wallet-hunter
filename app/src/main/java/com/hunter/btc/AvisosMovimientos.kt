@@ -63,6 +63,10 @@ object AvisosMovimientos {
         p(ctx).edit().putString(K_DIRS, o.toString()).apply()
     }
 
+    /** Olvida todas las direcciones apuntadas y lo último que se vio de ellas (al borrar la cartera). */
+    @Synchronized
+    fun olvidarDirecciones(ctx: Context) { p(ctx).edit().remove(K_DIRS).remove(K_EST).commit() }
+
     /** Una pasada: consulta cada dirección y avisa de lo que cambió. Devuelve cuántos avisos dio. */
     fun revisar(ctx: Context): Int {
         val dirs = try { JSONObject(p(ctx).getString(K_DIRS, "{}")) } catch (e: Exception) { JSONObject() }

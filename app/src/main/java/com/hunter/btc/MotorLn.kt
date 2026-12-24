@@ -67,7 +67,8 @@ class MotorLn(val node: Node) {
             }
             else -> {
                 val u = url.trim().trimEnd('/').ifEmpty { if (testnet) "https://blockstream.info/testnet/api" else "https://blockstream.info/api" }
-                require(u.startsWith("https://") || Regex("^http://(127\\.0\\.0\\.1|localhost|10\\.|192\\.168\\.).*").matches(u)) { "Esplora: use an https:// URL" }
+                require(u.startsWith("https://") || (u.startsWith("http://") &&
+                    try { RedPrivada.esRedLocal(java.net.URI(u).host ?: "") } catch (e: Exception) { false })) { "Esplora: use an https:// URL" }
                 "esplora" to u
             }
         }

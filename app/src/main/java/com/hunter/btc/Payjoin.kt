@@ -147,8 +147,7 @@ object Payjoin {
         c.outputStream.use { it.write(android.util.Base64.encodeToString(psbtOriginal, android.util.Base64.NO_WRAP).toByteArray()) }
         try {
             if (c.responseCode != 200) null
-            else c.inputStream.use { ins -> ins.readBytes().takeIf { it.size < 1_000_000 } }
-                ?.let { android.util.Base64.decode(String(it).trim(), android.util.Base64.DEFAULT) }
+            else android.util.Base64.decode(ChainApi.leerAcotado(c.inputStream, 1_000_000).trim(), android.util.Base64.DEFAULT)
         } finally { c.disconnect() }
     } catch (e: Exception) { RegistroFallos.anotar("Payjoin.pedir", e); null }
 }

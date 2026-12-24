@@ -345,8 +345,13 @@ class LightClient(
             } catch (e: Exception) { }
         }
 
-        fun resolver(dir: File): List<Direccion> {
+        /**
+         * Con [porProxy] (Tor) no se pregunta al DNS del teléfono, que delataría que aquí hay un cliente de
+         * Bitcoin: van los nombres sin resolver y los resuelve la salida de Tor al conectar, a un nodo al azar.
+         */
+        fun resolver(dir: File, porProxy: Boolean = RedPrivada.activa()): List<Direccion> {
             val out = ArrayList<Direccion>(leerBuenos(dir))
+            if (porProxy) return (out + DNS.shuffled().map { Direccion(it, 8333) }).distinct()
             val dns = ArrayList<Direccion>()
             for (s in DNS.shuffled()) {
                 try { for (a in InetAddress.getAllByName(s)) a.hostAddress?.let { dns.add(Direccion(it, 8333)) } }

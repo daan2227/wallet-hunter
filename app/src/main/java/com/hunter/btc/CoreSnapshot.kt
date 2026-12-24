@@ -5,8 +5,6 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import java.io.File
 import java.io.InputStream
-import java.net.HttpURLConnection
-import java.net.URL
 
 /**
  * Traer un snapshot de UTXO (assumeutxo) al directorio del nodo: desde un fichero del teléfono o por https.
@@ -35,12 +33,12 @@ object CoreSnapshot {
         return entrada.use { volcar(it, destino, 0L, total, c, progreso) }
     }
 
-    /** Descarga por https; si ya hay un .part, sigue donde se quedó (si el servidor admite rangos). */
+    /** Descarga por https (por Tor si está activado); si ya hay un .part, sigue donde se quedó (si el servidor admite rangos). */
     fun descargar(url: String, destino: File, c: Cancelar, progreso: (Long, Long) -> Unit): String? {
         if (!CoreConfig.urlValida(url)) return "Only https:// links are accepted."
         val parte = File(destino.path + ".part")
         val ya = if (parte.isFile) parte.length() else 0L
-        val con = try { URL(url.trim()).openConnection() as HttpURLConnection } catch (e: Exception) {
+        val con = try { RedPrivada.abrir(url.trim()) } catch (e: Exception) {
             RegistroFallos.anotar("CoreSnapshot.descargar: openConnection", e); return "Bad link."
         }
         try {

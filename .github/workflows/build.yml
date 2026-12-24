@@ -43,7 +43,7 @@ jobs:
            || [ "$ANTES" = "0000000000000000000000000000000000000000" ] \
            || ! git cat-file -e "$ANTES^{commit}" 2>/dev/null; then
           echo "cambia=1" >> "$GITHUB_OUTPUT"; echo "arm=1" >> "$GITHUB_OUTPUT"
-          echo "gpu=1" >> "$GITHUB_OUTPUT"; echo "lattice=1" >> "$GITHUB_OUTPUT"
+          echo "gpu=1" >> "$GITHUB_OUTPUT"; echo "lattice=1" >> "$GITHUB_OUTPUT"; echo "jvm=1" >> "$GITHUB_OUTPUT"
           echo "Sin commit anterior: se pasan los bancos."; exit 0
         fi
         CAMBIOS=$(git diff --name-only "$ANTES" "${{ github.sha }}")
@@ -72,6 +72,13 @@ jobs:
           echo "lattice=1" >> "$GITHUB_OUTPUT"
         else
           echo "lattice=0" >> "$GITHUB_OUTPUT"
+        fi
+        # Las pruebas JVM también con los ficheros de Gradle: subir una biblioteca o el compilador puede romper lo
+        # mismo que cambiar el código, y se publicaba sin probar.
+        if echo "$CAMBIOS" | grep -qE '(^app/src/main/(java|assets|res)/|^app/src/test/|\.gradle$|^gradle/|^gradle\.properties$|\.github/workflows/build\.yml)'; then
+          echo "jvm=1" >> "$GITHUB_OUTPUT"
+        else
+          echo "jvm=0" >> "$GITHUB_OUTPUT"
         fi
 
     # El banco de pruebas, ANTES de compilar nada.
@@ -216,10 +223,10 @@ jobs:
         echo "Using release keystore from secrets."
 
     # Pruebas JVM de Lattice.kt (el ataque de retícula de verdad, no su
-    # réplica en Python): firmas fabricadas con una clave conocida. Sólo corre
-    # cuando cambia Lattice.kt o sus pruebas.
+    # réplica en Python) y las demás: corren si cambia el código de la app, sus
+    # pruebas o los ficheros de Gradle.
     - name: Pruebas JVM (reticula, sobre de semillas, contraseñas)
-      if: steps.motor.outputs.lattice == '1'
+      if: steps.motor.outputs.jvm == '1'
       run: |
         chmod +x gradlew
         ./gradlew :app:testDebugUnitTest

@@ -80,4 +80,17 @@ object Ln {
 
     @Synchronized
     fun parar() { try { motor?.parar() } catch (e: Exception) { RegistroFallos.anotar("Ln.parar", e) }; motor = null }
+
+    /**
+     * Borra el nodo: lo para, y quita la frase y el estado de los canales. Sin vuelta atrás. La frase se va la
+     * última: si no se pudo borrar todo lo demás, el nodo sigue constando y se puede repetir.
+     */
+    @Synchronized
+    fun borrar(ctx: Context): Boolean {
+        parar()
+        val dir = java.io.File(ctx.filesDir, "ln")
+        if (dir.exists() && !dir.deleteRecursively()) return false
+        ctx.applicationContext.getSharedPreferences("ln_oferta", Context.MODE_PRIVATE).edit().clear().commit()
+        return p(ctx).edit().remove("frase_e").remove("frase_iv").commit()
+    }
 }

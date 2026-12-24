@@ -71,6 +71,19 @@ object RedPrivada {
         return (if (p != null) u.openConnection(p) else u.openConnection()) as HttpURLConnection
     }
 
+    /**
+     * ¿Es el propio teléfono o una IP de la red de casa, donde se admite ir sin cifrar? Sólo IP completas: mirando
+     * cómo empieza el texto, un dominio como «10.ejemplo.com» pasaba por red local.
+     */
+    fun esRedLocal(host: String): Boolean {
+        if (host.equals("localhost", ignoreCase = true) || host == "::1" || host == "[::1]") return true
+        if (!IPV4.matches(host)) return false
+        val o = host.split('.').map { it.toInt() }
+        if (o.any { it > 255 }) return false
+        return o[0] == 127 || o[0] == 10 || (o[0] == 192 && o[1] == 168) || (o[0] == 172 && o[1] in 16..31)
+    }
+    private val IPV4 = Regex("^(0|[1-9]\\d{0,2})(\\.(0|[1-9]\\d{0,2})){3}$")
+
     /** El propio teléfono (nodo Core local) no tiene por qué pasar por Tor. */
     private fun local(host: String) = host == "localhost" || host == "::1" || host.startsWith("127.")
 

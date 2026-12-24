@@ -29,6 +29,8 @@ object CarterasExternas {
         p(ctx).edit().putString(K, aJson(l).toString()).apply()
     }
 
+    fun borrarTodo(ctx: Context) { p(ctx).edit().clear().commit() }
+
     fun aJson(l: List<Entrada>): JSONArray {
         val a = JSONArray(); l.forEach { a.put(JSONObject().put("id", it.id).put("nombre", it.nombre).put("desc", it.descriptor)) }
         return a

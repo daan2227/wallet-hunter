@@ -354,11 +354,13 @@ object PinAuthHelper {
             if (v.isEmpty()) return
             ocupado = true; entrada(false)
             Thread {
-                val ok = WalletManager.checkPin(activity, v)
+                val r = WalletManager.checkPin(activity, v)
                 handler.post {
                     ocupado = false
-                    if (ok) { cerrar(true); return@post }
+                    if (r == WalletManager.Codigo.BIEN) { cerrar(true); return@post }
                     campo.setText("")
+                    if (r == WalletManager.Codigo.BLOQUEADA) {
+                        entrada(true); error("The app locked while checking the code. Type it again."); return@post }
                     entrada(WalletManager.esperaPin(activity) <= 0)
                     error(WalletManager.avisoPinFallido(activity))
                     if (WalletManager.esperaPin(activity) > 0) handler.postDelayed(cuenta, 450)

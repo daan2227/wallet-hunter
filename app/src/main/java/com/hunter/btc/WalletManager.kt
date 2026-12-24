@@ -96,7 +96,18 @@ object WalletManager {
     private const val PREF_DEK = "dek_enc"
     private const val PREF_DEK_IV = "dek_iv"
 
-    fun olvidarClaveSemilla() { claveSemilla = null; claveBoveda = null }
+    fun olvidarClaveSemilla() { synchronized(cerrojoSesion) { bloqueos++; claveSemilla = null; claveBoveda = null } }
+
+    // Comprobar el código tarda (Argon2id): si la app se bloquea mientras tanto, abrir la sesión al acabar la dejaba
+    // abierta con la pantalla apagada. Quien abre sesión apunta [bloqueos] al empezar y, al terminar, la vuelve a
+    // cerrar si ha cambiado.
+    private val cerrojoSesion = Any()
+    @Volatile private var bloqueos = 0
+    private fun cerrarSiSeBloqueo(antes: Int): Boolean = synchronized(cerrojoSesion) {
+        if (bloqueos == antes) false else { claveSemilla = null; claveBoveda = null; true }
+    }
+
+    enum class Codigo { BIEN, MAL, BLOQUEADA }
 
     // ── Desbloqueo con huella (opcional, a elección del usuario) ─────────────
     //
@@ -142,6 +153,7 @@ object WalletManager {
      */
     fun entrarConClave(ctx: Context, raw: ByteArray): Boolean {
         if (esperaPin(ctx) > 0 || bioBloqueada(ctx)) return false
+        val antes = bloqueos
         val prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val enc = b64d(prefs.getString(PREF_VER, null) ?: return false)
         val iv = b64d(prefs.getString(PREF_VIV, null) ?: return false)
@@ -150,7 +162,7 @@ object WalletManager {
         if (String(dec) != "wallet_ok") return false
         claveSemilla = clave
         abrirBoveda(ctx, clave)
-        return true
+        return !cerrarSiSeBloqueo(antes)
     }
 
     /** Abre la clave de datos con la clave del código y la deja en memoria; luego pasa lo pendiente a los almacenes. */
@@ -480,6 +492,7 @@ object WalletManager {
     fun savePin(ctx: Context, pin: String): Boolean {
         // La política también aquí, no sólo en la pantalla: nada de fijar un código de seis dígitos por otra vía.
         if (!PoliticaPin.vale(pin)) return false
+        val antes = bloqueos
         val prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val hayPin = hasPin(ctx)
         // Sin código a propósito y con la sesión olvidada (un bloqueo, un fallo del Keystore): se intenta reabrir.
@@ -512,6 +525,7 @@ object WalletManager {
         if (huellaActivada(ctx)) huellaDesactivar(ctx)
         claveSemilla = nueva
         abrirBoveda(ctx, nueva)
+        cerrarSiSeBloqueo(antes)     // el código nuevo ya está puesto; si se bloqueó, se pedirá al volver
         return true
     }
 
@@ -671,10 +685,12 @@ object WalletManager {
                else "Wrong code. Try again."
     }
 
-    fun checkPin(ctx: Context, pin: String): Boolean {
+    /** BLOQUEADA: el código era el bueno, pero la app se bloqueó mientras se comprobaba; hay que repetirlo. */
+    fun checkPin(ctx: Context, pin: String): Codigo {
+        val antes = bloqueos
         // Durante la espera no se comprueba nada: ni el PIN correcto entra.
         // Si no, la espera sería sólo un aviso.
-        if (esperaPin(ctx) > 0) return false
+        if (esperaPin(ctx) > 0) return Codigo.MAL
         val clave = claveDelPin(ctx, pin)
         val ok = clave != null
         val prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -687,6 +703,7 @@ object WalletManager {
             reenvolver(ctx, null, clave, ed)
             ed.commit()
             abrirBoveda(ctx, clave)
+            if (cerrarSiSeBloqueo(antes)) return Codigo.BLOQUEADA
         } else {
             val fallos = prefs.getInt(PREF_FALLOS, 0) + 1
             val ed = prefs.edit().putInt(PREF_FALLOS, fallos)
@@ -702,7 +719,7 @@ object WalletManager {
             // la cuenta, y con ella el límite de intentos.
             ed.commit()
         }
-        return ok
+        return if (ok) Codigo.BIEN else Codigo.MAL
     }
 
     /** La clave del PIN si es el correcto, o null. Es la que abre las semillas. */
@@ -1095,6 +1112,14 @@ object WalletManager {
         ctx.getSharedPreferences(WIF_PREFS, Context.MODE_PRIVATE).edit().clear().commit()      // WIF
         ctx.getSharedPreferences("wallet_watch", Context.MODE_PRIVATE).edit().clear().commit() // vigiladas
         try { KeyStore.getInstance("AndroidKeyStore").also{it.load(null)}.deleteEntry(WIF_KEY_ALIAS) } catch(e: Exception) {}
+        // Lo que cuelga de la cartera y se quedaba atrás: no permite gastar (salvo NWC), pero sí ver su historial.
+        CarterasExternas.borrarTodo(ctx)
+        SpRecibir.olvidarTodo(ctx)
+        NwcGuardado.borrar(ctx)
+        AvisosMovimientos.olvidarDirecciones(ctx)
+        for (n in listOf("address_labels", "recv_index", "monedas"))
+            ctx.getSharedPreferences(n, Context.MODE_PRIVATE).edit().clear().commit()
+        // El nodo Lightning NO: puede tener dinero en canales y se borra aparte (Ln.borrar), avisándolo.
     }
 
     // ── Backup cifrado de wallets ─────────────────────────────────────────────
@@ -1268,8 +1293,7 @@ object WalletManager {
                 val g = agregarSeed(ctx, it, "", null)
                 // La copia guarda el origen de la principal con la clave CLAVE_PRINCIPAL;
                 // el id nuevo de esta cartera no existe en ella.
-                if (!g.yaEstaba) origenDe(g.id.ifEmpty { CLAVE_PRINCIPAL }, CLAVE_PRINCIPAL)
-                count++
+                if (!g.yaEstaba) { origenDe(g.id.ifEmpty { CLAVE_PRINCIPAL }, CLAVE_PRINCIPAL); count++ }
             }
 
             root.optJSONArray("wifs")?.let { arr ->
@@ -1282,9 +1306,10 @@ object WalletManager {
                 synchronized(WalletManager) {
                     val actuales = if (restored.isNotEmpty()) leerWifs(ctx) else null
                     if (actuales != null) {
-                        writeWifs(ctx, (actuales + restored).distinctBy { it.second })
+                        val todas = (actuales + restored).distinctBy { it.second }
+                        writeWifs(ctx, todas)
                         restored.forEach { origenDe(it.first) }
-                        count += restored.size
+                        count += todas.size - actuales.distinctBy { it.second }.size   // sólo las que no estaban
                     }
                 }
             }

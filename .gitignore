@@ -6,7 +6,10 @@
 # que uno deja por ahi al depurar; tools/ NO es eso. Sin esta linea,
 # revisa-kotlin.sh se subio llamando a un fichero que el repositorio no
 # tenia: en un clon limpio la comprobacion falla por un fichero que falta.
-!tools/*.py
+!tools/**/*.py
+__pycache__/
+*.pyc
+*.whl
 !scripts/*.py
 # Los scripts de las skills de Claude (p. ej. el buscador de ui-ux-pro-max):
 # sin esta excepción el *.py de arriba los dejaba fuera y la skill no podía buscar.

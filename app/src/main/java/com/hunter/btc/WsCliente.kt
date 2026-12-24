@@ -20,7 +20,7 @@ class WsCliente private constructor(private val s: Socket, private val ins: Inpu
             val host = u.host ?: throw IllegalArgumentException("no host")
             val puerto = if (u.port > 0) u.port else if (tls) 443 else 80
             // ws:// sin cifrar sólo a la propia red o a un .onion (Tor ya cifra).
-            if (!tls) require(host == "127.0.0.1" || host == "localhost" || host.endsWith(".onion") || host.startsWith("192.168.") || host.startsWith("10.")) { "use wss://" }
+            if (!tls) require(host.endsWith(".onion") || RedPrivada.esRedLocal(host)) { "use wss://" }
             val plano = RedPrivada.socket(host)
             plano.connect(RedPrivada.destino(host, puerto), timeoutMs)
             val s: Socket = if (tls) {

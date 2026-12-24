@@ -45,7 +45,7 @@ object PoolPuzzle {
         c.connectTimeout = 20_000; c.readTimeout = 60_000
         if (post != null) { c.requestMethod = "POST"; c.doOutput = true; c.setRequestProperty("Content-Type", "application/json")
             c.outputStream.use { it.write(post.toByteArray()) } }
-        try { if (c.responseCode != 200) null else c.inputStream.use { it.readBytes().takeIf { b -> b.size < 100_000 }?.let { b -> String(b) } } }
+        try { if (c.responseCode != 200) null else ChainApi.leerAcotado(c.inputStream, 100_000) }
         finally { c.disconnect() }
     } catch (e: Exception) { null }
 
