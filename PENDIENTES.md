@@ -737,3 +737,43 @@ Fase 3
 
 Sin probar contra servicios reales (calendarios OTS, servicios LNURL, DNS) ni en el móvil: el entorno de
 desarrollo no tiene salida a esos servidores. Lo verificado es la CI y los vectores.
+
+## Más audits de claves débiles: PRNG de tiempo y WarpWallet (2026-12-25)
+
+A raíz de "¿qué más podemos añadir para los weak?", se investigaron en internet las clases conocidas de
+generación débil de claves y se añadieron las que se pueden validar BIT A BIT contra la implementación real
+(la regla de siempre: nada de audits aproximados, porque la gente mueve fondos según el resultado).
+
+Implementado y verificado (sin probar en un teléfono; la CI compila el motor y corre los bancos):
+
+- **java.util.Random (`java_random.h`).** El LCG inseguro de 48 bits de la JDK/Android. Apps viejas o hechas
+  a mano lo sembraban con `System.currentTimeMillis()` o un entero pequeño y sacaban de ahí la entropía.
+  Modela las dos formas habituales de volcarlo a bytes: `nextBytes(byte[])` y `nextInt(256)`. Verificado
+  bit-exacto contra el `java.util.Random` real (vectores de OpenJDK) en `tools/ec-harness/javarand.cpp`.
+  JNI propio (`javarand*`) y pantalla en Tools con ventana de fechas en MILISEGUNDOS (tope ~49 días) y modo
+  "probar ambos".
+- **rand() de glibc (`glibc_rand.h`).** El generador TYPE_3 (realimentación aditiva, 31 palabras, 310 de
+  calentamiento) de glibc tras `srand(time(0))`, que usan incontables scripts rápidos. Reproduce GLIBC a
+  propósito, NO el `rand()` de Android (bionic es otro): la clave se generó en una máquina Linux. Byte bajo
+  y byte alto. Verificado bit-exacto contra el `rand()` real de glibc del entorno en
+  `tools/ec-harness/glibc.cpp`. JNI propio (`glibc*`) y pantalla con ventana de SEGUNDOS.
+- **WarpWallet (`warpwallet.h`).** Brainwallet reforzado (keybase.io/warp): clave =
+  `scrypt(frase|01, sal|01, N=2^18, r=8, p=1)` XOR `PBKDF2-HMAC-SHA256(frase|02, sal|02, 2^16)`. Reutiliza el
+  OpenSSL del motor; `HunterEngine.warpwallet(frase, sal)` y pantalla propia en Tools (lista acotada a 50 por
+  frase, porque scrypt N=2^18 usa ~256 MB y tarda ~seg; avisa si no hay memoria). Verificado bit-exacto
+  contra el `scrypt`/`pbkdf2` de Node (RFC 7914 / RFC 8018) en `tools/ec-harness/warp.cpp`.
+
+Investigado y DESCARTADO (documentado, no es un pendiente a medias):
+
+- **Profanity (CVE-2022-40769).** Semilla de 32 bits → `mt19937_64` → clave. Es una herramienta de
+  direcciones *vanity de Ethereum*; genera claves ETH, no Bitcoin, y esta app no deriva direcciones ETH. No
+  hay población real de víctimas en BTC, así que un audit aquí no auditaría nada. No se implementa.
+- **Randstorm (BitcoinJS, 2011–2015).** El bote más grande (~1,4 M BTC) pero **no hay reproductor
+  determinista público**: haría falta modelar el `SecureRandom` de JSBN + el `Math.random` de cada
+  navegador/época. Ya existe la pantalla informativa "Legacy weak wallets" (ver 2026-10-28). Se deja ahí.
+- **CryptoJS "Ill Bloom" (2026, ~$5,7 M).** `CryptoJS.lib.WordArray.random()` usaba un MWC sembrado por
+  `Math.random()`. Explotarlo exige recuperar el estado interno del `Math.random` de V8 (Xorshift128+) y
+  replicar el consumo exacto de `WordArray.random` (que mezcla `Math.random` vivo por palabra). El espacio
+  efectivo es ~2^39–2^47: inviable de barrer en un móvil y frágil entre versiones de V8. No se embarca sin un
+  trabajo focalizado (portar Xorshift128+, validar contra `crypto-js` real con Node, montar la recuperación
+  de estado). Decisión del usuario: dejarlo documentado, no implementar por ahora.
