@@ -145,6 +145,7 @@ class HunterService : Service() {
             val cpu = (p.getInt("puzzle_cpu", 70) + 10).coerceIn(10, 100)
             val porHilo = try { HunterEngine.getBatchSize() } catch (e: Throwable) { 512 }.coerceIn(256, 4096)
             val ruta = java.io.File(filesDir, "kangaroo_${pub.take(16)}.dat").absolutePath
+            try { Hardware.aplicarAfinidad(hilos) } catch (e: Throwable) {}
             val ok = try {
                 HunterEngine.kangarooStart(pub, ini, fin, hilos, porHilo, ruta,
                                            HunterEngine.topeTablaBits(this))

@@ -709,7 +709,8 @@ static void *worker_bip39_fn(void *arg){
     set_thread_affinity((int)(intptr_t)arg);
     secp256k1_context *ctx=secp256k1_context_create(SECP256K1_CONTEXT_SIGN);
     char mn[256]; uint8_t seed[64],h160[HASH160_BYTES];
-    Hit hits[LOCAL_BATCH*N_PATHS]; int nhits=0; long local_done=0;
+    /* 4 rutas activas como mucho (RUTAS), no N_PATHS=9: PATHS lista 9 pero el worker sólo prueba cuatro. */
+    Hit hits[LOCAL_BATCH*4]; int nhits=0; long local_done=0;
     while(!g_stop.load()){
         auto t0=std::chrono::high_resolution_clock::now();
         nhits=0; local_done=0;

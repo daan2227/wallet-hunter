@@ -50,6 +50,8 @@ object PoolPuzzle {
     } catch (e: Exception) { null }
 
     private fun bucle(ctx: Context, base: String, hilos: Int, cpu: Int, direccionDelPuzzle: (Int) -> String?) {
+        // Clavar los hilos a los núcleos rápidos, igual que la fuerza bruta y el kangaroo (antes el pool no lo hacía).
+        try { Hardware.aplicarAfinidad(hilos) } catch (e: Throwable) {}
         var hechos = 0
         while (!parar) {
             if (HunterEngine.isRunning()) { estado = "Waiting: the engine is busy with another scan"; Thread.sleep(10_000); continue }

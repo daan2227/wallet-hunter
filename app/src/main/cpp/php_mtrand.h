@@ -53,6 +53,22 @@ struct Mt {
         idx = 624;   /* fuerza el reload en el primer next() */
     }
 
+    /* Siembra y retuerce SÓLO las primeras [budget] palabras (budget<=128, muy por debajo de N-M=227), que es
+     * cuanto consume un patrón sobre n bytes (AND_FF/RANGE255: n; HEXNIB: 2n; sin rechazo porque 255 y 15 son
+     * potencias de 2 menos 1). El twist de esas palabras cae entero en el primer tramo de reload()
+     * —twist(s[i+397], s[i], s[i+1])— leyendo sólo estado recién sembrado, así que son IDÉNTICAS. Evita retorcer
+     * las 624. next() consume luego exactamente budget palabras. Verificado byte a byte en phpmt.cpp. */
+    void sembrar_parcial(uint32_t seed, int m, int budget) {
+        modo = m;
+        s[0] = seed;
+        const int M = 397;
+        int tope = budget + M - 1;                 /* última semilla que lee el twist: (budget-1)+397 */
+        for (int i = 1; i <= tope; i++) { uint32_t prev = s[i-1]; s[i] = (uint32_t)(1812433253u * (prev ^ (prev >> 30)) + (uint32_t)i); }
+        uint32_t *p = s;
+        for (int i = 0; i < budget; i++, ++p) *p = twist(p[M], p[0], p[1]);
+        idx = 0;
+    }
+
     void reload() {
         const int N = 624, M = 397;
         uint32_t *p = s;
@@ -101,9 +117,29 @@ enum Patron {
     HEXNIB   = 2    /* dechex: dos mt_rand(0,15) por byte (hi<<4 | lo) */
 };
 
+/* Palabras del MT que consume cada patrón para n bytes (sin rechazo: 255 y 15 son 2^k-1). */
+inline int palabras_de(int n, int patron) { return patron == HEXNIB ? 2 * n : n; }
+
 /* n bytes de entropía con el modelo (modo MT, patron de bytes). */
 inline void entropia(uint32_t seed, uint8_t *out, int n, int modo, int patron) {
     Mt mt; mt.sembrar(seed, modo);
+    switch (patron) {
+        case RANGE255:
+            for (int k = 0; k < n; k++) out[k] = (uint8_t)mt.rand_rango(255);
+            break;
+        case HEXNIB:
+            for (int k = 0; k < n; k++) { uint32_t hi = mt.rand_rango(15), lo = mt.rand_rango(15); out[k] = (uint8_t)((hi << 4) | lo); }
+            break;
+        case AND_FF:
+        default:
+            for (int k = 0; k < n; k++) out[k] = (uint8_t)(mt.mt_rand() & 0xFFu);
+            break;
+    }
+}
+
+/* Igual que entropia() pero por el camino rápido (sólo retuerce las palabras que se consumen). */
+inline void entropia_rapida(uint32_t seed, uint8_t *out, int n, int modo, int patron) {
+    Mt mt; mt.sembrar_parcial(seed, modo, palabras_de(n, patron));
     switch (patron) {
         case RANGE255:
             for (int k = 0; k < n; k++) out[k] = (uint8_t)mt.rand_rango(255);
@@ -126,7 +162,7 @@ inline int64_t buscar(const uint8_t *objetivo, int n, uint64_t ini, uint64_t fin
     uint8_t buf[64];
     for (uint64_t s = ini; s < fin; s++) {
         if ((s & 0xFFFFu) == 0 && cancel && cancel->load()) return -2;
-        entropia((uint32_t)s, buf, n, modo, patron);
+        entropia_rapida((uint32_t)s, buf, n, modo, patron);
         bool ok = true;
         for (int k = 0; k < n; k++) if (buf[k] != objetivo[k]) { ok = false; break; }
         if (hechas) hechas->fetch_add(1);

@@ -5,7 +5,9 @@
  * Y buscar() encuentra una semilla conocida y rechaza una entropía ajena. */
 #include "../../app/src/main/cpp/php_mtrand.h"
 #include <cstdio>
+#include <cstring>
 #include <atomic>
+#include <initializer_list>
 static int fallos = 0;
 static void debe(bool ok, const char *q) { if (!ok) { fallos++; printf("MAL  %s\n", q); } }
 
@@ -48,6 +50,14 @@ int main() {
         phpmt::entropia(99999, obj, 16, phpmt::PHP_LEGACY, patron);
         debe(phpmt::buscar(obj, 16, 99000, 100000, &cancel, &hechas, phpmt::PHP_LEGACY, patron) == 99999, "buscar legacy encuentra 99999");
     }
+    /* el camino rápido es byte-idéntico al de referencia en todos los modos y patrones */
+    { bool ok = true; uint8_t a[32], b[32];
+      for (uint32_t s : {0u,1u,2u,424242u,99999u,123456789u,0xFFFFFFFFu,0x80000000u})
+        for (int modo = 0; modo <= 1; modo++)
+          for (int patron = 0; patron <= 2; patron++)
+            for (int n : {16,24,32}) { phpmt::entropia(s,a,n,modo,patron); phpmt::entropia_rapida(s,b,n,modo,patron); if (memcmp(a,b,n)!=0) ok=false; }
+      debe(ok, "entropia_rapida == entropia (todos los modos y patrones)"); }
+
     /* una entropía al azar no aparece en un rango pequeño */
     uint8_t ajena[16]; for (int i = 0; i < 16; i++) ajena[i] = (uint8_t)(i * 37 + 11);
     debe(phpmt::buscar(ajena, 16, 0, 5000, &cancel, &hechas, phpmt::MT19937, phpmt::AND_FF) == -1, "entropia ajena no aparece en [0,5000)");

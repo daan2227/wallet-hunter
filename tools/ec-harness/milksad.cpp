@@ -64,6 +64,13 @@ int main() {
     { uint8_t obj[16]; milksad::entropia_ios(1546300800u, obj, 16, 1);
       debe(milksad::buscar_ios(obj, 16, 1546295000u, 1546305000u, &cancel, &hechas, 1) == 1546300800, "iOS buscar variante B encuentra la hora"); }
 
+    /* El camino rápido (seed_parcial, sólo las palabras consumidas) es byte-idéntico al de referencia. */
+    { bool ok = true; uint8_t a[32], b[32];
+      for (uint32_t s : {0u,1u,2u,255u,256u,424242u,123456789u,0xFFFFFFFFu,0x80000000u,1700000000u})
+        for (int modo = 0; modo <= 1; modo++)
+          for (int n : {16,24,32}) { milksad::entropia(s,a,n,modo); milksad::entropia_rapida(s,b,n,modo); if (memcmp(a,b,n)!=0) ok=false; }
+      debe(ok, "entropia_rapida == entropia (bx + Trust Wallet)"); }
+
     printf(fallos ? "\nHAY FALLOS: %d\n" : "\nTodas las pruebas correctas.\n", fallos);
     return fallos ? 1 : 0;
 }

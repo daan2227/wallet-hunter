@@ -38,12 +38,31 @@ struct Mt {
         }
         uint32_t y = mt[i++]; y ^= y >> 11; y ^= (y << 7) & 2636928640u; y ^= (y << 15) & 4022730752u; y ^= y >> 18; return y;
     }
+
+    /* Siembra y retuerce SÓLO las primeras [nw] palabras (nw<=32): es cuanto consume comprobar una entropía
+     * de nw bytes. El twist de la palabra k (k<nw, muy por debajo de 227) lee sólo mt[k], mt[k+1] y mt[k+397],
+     * todas del estado recién sembrado, así que esas nw palabras quedan IDÉNTICAS al reload completo. Evita
+     * las ~624 (seed) + ~624 (primer twist) operaciones y las deja en ~nw+397. byte_de()/next() leen luego
+     * mt[0..nw-1], sin disparar el reload (i<nw<624). Verificado byte a byte en milksad.cpp (entropia_rapida). */
+    void seed_parcial(uint32_t s, int nw) {
+        mt[0] = s;
+        int tope = nw + 397;                 /* última semilla que lee el twist: (nw-1)+397 */
+        for (int k = 1; k <= tope; k++) mt[k] = 1812433253u * (mt[k-1] ^ (mt[k-1] >> 30)) + (uint32_t)k;
+        for (int k = 0; k < nw; k++) {
+            uint32_t y = (mt[k] & 0x80000000u) | (mt[k+1] & 0x7fffffffu);
+            mt[k] = mt[k+397] ^ (y >> 1); if (y & 1) mt[k] ^= 2567483615u;
+        }
+        i = 0;
+    }
 };
 
 /* Un byte de entropía de bx = los 8 bits altos de la siguiente palabra del MT (== uniform_int_distribution<uint16_t>(0,255) de libstdc++). */
 inline uint8_t byte_de(Mt &g, int modo) { uint32_t w = g.next(); return (uint8_t)(modo == 1 ? (w & 0xFF) : (w >> 24)); }
 
 inline void entropia(uint32_t sem, uint8_t *out, int n, int modo = 0) { Mt g; g.seed(sem); for (int k = 0; k < n; k++) out[k] = byte_de(g, modo); }
+
+/* Igual que entropia() pero por el camino rápido (sólo retuerce las n palabras que se consumen). n<=32. */
+inline void entropia_rapida(uint32_t sem, uint8_t *out, int n, int modo = 0) { Mt g; g.seed_parcial(sem, n); for (int k = 0; k < n; k++) out[k] = byte_de(g, modo); }
 
 /*
  * Busca en [ini, fin) una semilla de 32 bits cuya entropía de [n] bytes sea [objetivo]. Devuelve la semilla
@@ -52,13 +71,13 @@ inline void entropia(uint32_t sem, uint8_t *out, int n, int modo = 0) { Mt g; g.
 inline int64_t buscar(const uint8_t *objetivo, int n, uint64_t ini, uint64_t fin,
                       std::atomic<bool> *cancel, std::atomic<uint64_t> *hechas, int modo = 0) {
     if (n < 16 || n > 32) return -1;
-    uint8_t buf[32];
+    Mt g;
     uint64_t lote = 0;
     for (uint64_t s = ini; s < fin; s++) {
         if ((++lote & 0x3FFFF) == 0) { if (hechas) hechas->fetch_add(0x40000); if (cancel && cancel->load()) return -1; }
-        Mt g; g.seed((uint32_t)s);
+        g.seed_parcial((uint32_t)s, n);
         bool ok = true;
-        for (int k = 0; k < n; k++) { buf[k] = byte_de(g, modo); if (buf[k] != objetivo[k]) { ok = false; break; } }
+        for (int k = 0; k < n; k++) if (byte_de(g, modo) != objetivo[k]) { ok = false; break; }
         if (ok) { if (hechas) hechas->fetch_add(lote & 0x3FFFF); return (int64_t)s; }
     }
     if (hechas) hechas->fetch_add(lote & 0x3FFFF);
