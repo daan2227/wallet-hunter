@@ -185,6 +185,10 @@ object HunterEngine {
     external fun glibcTotal(): Long
     external fun glibcResultado(): Long
 
+    // WarpWallet (ver warpwallet.h): clave privada (64 hex) de una frase + sal con el esquema
+    // scrypt(2^18) XOR PBKDF2-HMAC-SHA256(2^16). "" si falla (p.ej. sin memoria para scrypt).
+    external fun warpwallet(frase: String, sal: String): String
+
     /**
      * Operaciones de curva sueltas (ver ec_ops.h): "pub", "pub_mul", "pub_tweak", "pub_sum", "tr",
      * "ckd", "priv_sum", "sp_send", "xonly", "schnorr", "schnorr_ok", "ecdsa_ok", "ecdh_x".

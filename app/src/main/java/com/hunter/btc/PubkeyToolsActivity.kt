@@ -144,6 +144,7 @@ class PubkeyToolsActivity : Activity() {
         reg(A, R.drawable.ic_finger, "RFC6979 check", "Are the signatures deterministic?", "rfc6979 nonce") { construirRfc6979() }
         reg(A, R.drawable.ic_search, "Low-S / malleability", "Check a signature's form", "signature malleability low-s") { construirMalleability() }
         reg(A, R.drawable.ic_edit, "Brainwallet check", "Is a passphrase key already known? Dictionary + mutations") { construirBrainwallet() }
+        reg(A, R.drawable.ic_edit, "WarpWallet check", "Audit a WarpWallet passphrase + salt (scrypt+PBKDF2)", "warpwallet warp brainwallet scrypt pbkdf2 keybase") { construirWarpWallet() }
         reg(A, R.drawable.ic_recovery, "Phrase strength", "Red flags of a hand-made phrase", "mnemonic strength") { construirMnemonicStrength() }
         reg(A, R.drawable.ic_warning, "Weak RNG (Milk Sad)", "Did your phrase come from a broken generator?", "milk sad bx") { construirMilkSad() }
         reg(A, R.drawable.ic_warning, "Weak RNG (Trust Wallet 2022)", "Made with the vulnerable browser extension?", "trust wallet") { construirTrustWallet() }
@@ -3674,6 +3675,73 @@ class PubkeyToolsActivity : Activity() {
         root.addView(tvEstado)
     }
 
+    // ── WarpWallet ────────────────────────────────────────────────────────
+    @Volatile private var warpCorriendo = false
+    private fun construirWarpWallet() {
+        desc("Audits a WarpWallet passphrase (keybase.io/warp). WarpWallet is a brainwallet that hardens the " +
+             "phrase with scrypt + PBKDF2 and an optional salt (usually your email), so the key is " +
+             "scrypt(phrase,salt,N=2^18) XOR PBKDF2-HMAC-SHA256(phrase,salt,2^16). Enter YOUR phrase and salt to " +
+             "rebuild the key and see its address (and whether it matches a target). Each phrase is slow (~seconds) " +
+             "and uses ~256 MB, so keep the list short. Verified bit-exact against Node's scrypt/PBKDF2.")
+        root.addView(rotulo("Target addresses (one per line) — empty = just show the address"))
+        val etTarget = entrada("1…/3…/bc1…, one per line", varias = true)
+        root.addView(rotulo("Salt (optional, usually your email)"))
+        val etSalt = entrada("you@example.com")
+        root.addView(rotulo("Passphrases to try (one per line, max 50)"))
+        val etFrases = entrada("your warp passphrase", varias = true)
+        val tvEstado = TextView(this).apply { textSize = AppTheme.SP_CAPTION; setTextColor(AppTheme.TXT_SEC); setPadding(dp(2), dp(12), 0, 0) }
+        val salida = salidaBox()
+        lateinit var btn: Button
+        btn = boton("Check") {
+            if (warpCorriendo) { warpCorriendo = false; return@boton }
+            val dianas = etTarget.text.toString().split('\n').map { it.trim() }.filter { it.isNotEmpty() }
+            val objetivo = HashSet<String>()
+            for (d in dianas) { objetivo.addAll(dirsDe(d)); objetivo.add(d) }
+            val listMode = objetivo.isEmpty()
+            val sal = etSalt.text.toString().trim()
+            val frases = etFrases.text.toString().split('\n').map { it.trim() }.filter { it.isNotEmpty() }.take(50)
+            if (frases.isEmpty()) { Toast.makeText(this, "Enter at least one passphrase", Toast.LENGTH_SHORT).show(); return@boton }
+            salida.removeAllViews(); warpCorriendo = true; btn.text = "Stop"
+            Thread {
+                var n = 0; var hits = 0
+                for (frase in frases) {
+                    if (!warpCorriendo) break
+                    n++
+                    runOnUiThread { tvEstado.text = "Deriving $n / ${frases.size} (slow)…" }
+                    val priv = try { HunterEngine.warpwallet(frase, sal) } catch (e: Throwable) { "" }
+                    if (priv.isEmpty()) {
+                        runOnUiThread { salida.addView(filaResultado("\"$frase\"", "Could not derive (scrypt needs ~256 MB; not enough memory on this device).")) }
+                        continue
+                    }
+                    val lineas = try { HunterEngine.direccionesDe(priv) } catch (e: Throwable) { "" }
+                    if (listMode) {
+                        val p2pkh = lineas.split('\n').firstOrNull { it.startsWith("P2PKH (uncompressed)=") }?.substringAfter('=')?.trim()
+                            ?: lineas.split('\n').firstOrNull { it.startsWith("P2PKH") }?.substringAfter('=')?.trim() ?: ""
+                        runOnUiThread { salida.addView(filaResultado("\"$frase\"", "priv $priv\n$p2pkh")) }
+                    } else if (dirsDe(priv).any { it in objetivo }) {
+                        hits++
+                        val linea = lineas.split('\n').firstOrNull { l -> l.substringAfter('=', "").trim() in objetivo } ?: ""
+                        val wifs = try { HunterEngine.wifDeHex(priv).split('|') } catch (e: Throwable) { emptyList() }
+                        val sinComp = linea.substringBefore('=').contains("uncompressed", ignoreCase = true)
+                        val wif = (if (sinComp) wifs.getOrNull(1) else wifs.getOrNull(0)) ?: ""
+                        runOnUiThread { salida.addView(filaResultado("⚠ MATCH · \"$frase\"",
+                            "This WarpWallet phrase controls your address — anyone who guesses it can take the coins.\npriv $priv" +
+                            (if (linea.isNotEmpty()) "\n${linea.replace("=", ": ")}" else "") +
+                            (if (wif.isNotEmpty()) "\nWIF  $wif" else ""), true)) }
+                    }
+                }
+                runOnUiThread {
+                    warpCorriendo = false; btn.text = "Check"
+                    tvEstado.text = if (listMode) "Done ($n)" else "Checked $n · $hits match"
+                    if (!listMode && hits == 0) salida.addView(filaResultado("✓ No match", "None of those WarpWallet phrases produced your target address."))
+                }
+            }.apply { isDaemon = true; start() }
+        }
+        root.addView(tvEstado)
+        nota(AppTheme.TXT_MUTED, "WarpWallet used uncompressed keys by default. scrypt N=2^18 is deliberately slow and memory-heavy; " +
+             "on low-RAM phones a derivation can fail. Runs on this phone; nothing is sent anywhere.")
+    }
+
     // ── Nonce-reuse audit ─────────────────────────────────────────────────
     @Volatile private var nonceCorriendo = false
     private class FirmaRS(val pub: String, val r: String, val s: String, val htype: Int)
@@ -4302,7 +4370,7 @@ class PubkeyToolsActivity : Activity() {
         bwCorriendo = false; nonceCorriendo = false; vanCorriendo = false; latCorriendo = false
         balCorriendo = false; sweepCorriendo = false; watchCorriendo = false; bcCorriendo = false; bip38Corriendo = false
         expoCorriendo = false; polyCorriendo = false; rscanCorriendo = false
-        fugaCorriendo = false; envCorriendo = false
+        fugaCorriendo = false; envCorriendo = false; warpCorriendo = false
         super.onDestroy()
     }
 }
