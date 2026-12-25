@@ -39,7 +39,7 @@ cd "$(dirname "$0")"
 # destinos - direccion de destino -> script: vectores BIP350, checksum base58
 # constante- cuantas raices de W cuesta Kangaroo, que es LA cifra del motor
 # milksad   - el RNG roto de bx/Trust Wallet (MT) y Trust iOS 2018 (MINSTD), contra las implementaciones reales
-PRUEBAS="campo vectores prim hex persist kang semilla direcciones opreturn frase bip158 cadena p2p almacen bloque sincro difusion coste reparto lote constante saltos orden ciclos velocidad resueltos coincidencias pbkdf2 hash160x4 indice9 destinos listabip39 rutas restasuma milksad entdebil phpmt confina"
+PRUEBAS="campo vectores prim hex persist kang semilla direcciones opreturn frase bip158 cadena p2p almacen bloque sincro difusion coste reparto lote constante saltos orden ciclos velocidad resueltos coincidencias pbkdf2 hash160x4 indice9 destinos listabip39 rutas restasuma milksad entdebil phpmt javarand glibc confina"
 
 # reparto mide PBKDF2, que lo pone OpenSSL; los demas no lo necesitan.
 flags_de() {
@@ -57,6 +57,8 @@ flags_de() {
         milksad)     echo "-std=c++17 -I../../app/src/main/cpp -lpthread" ;;
         entdebil)    echo "-std=c++17 -I../../app/src/main/cpp -lpthread" ;;
         phpmt)       echo "-std=c++17 -I../../app/src/main/cpp -lpthread" ;;
+        javarand)    echo "-std=c++17 -I../../app/src/main/cpp -lpthread" ;;
+        glibc)       echo "-std=c++17 -I../../app/src/main/cpp -lpthread" ;;
         confina)     echo "-std=c++17 -I../../app/src/main/cpp -lpthread" ;;
         frase)       echo "-DSHA512_CON_OPENSSL -I../../app/src/main/cpp ../../app/src/main/cpp/sha512.cpp -lcrypto -Wno-deprecated-declarations" ;;
         resueltos)   echo "-lpthread -lcrypto -Wno-deprecated-declarations" ;;

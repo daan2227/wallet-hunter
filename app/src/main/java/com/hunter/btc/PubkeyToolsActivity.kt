@@ -151,6 +151,8 @@ class PubkeyToolsActivity : Activity() {
         reg(A, R.drawable.ic_warning, "Legacy weak wallets", "Randstorm, Android 2013, Debian OpenSSL 2008, Coldcard 2021", "randstorm android debian openssl coldcard") { construirLegacyRng() }
         reg(A, R.drawable.ic_warning, "Degenerate entropy", "Seed built from a trivial pattern: repeated, counting, or a small number", "degenerate entropy repeated sequential integer zero null") { construirEntropiaDebil() }
         reg(A, R.drawable.ic_warning, "Weak RNG (PHP mt_rand)", "Made by an old PHP web wallet generator (incl. the pre-7.1 bug)?", "php mt_rand web wallet mersenne twister 7.1 legacy") { construirPhpMt() }
+        reg(A, R.drawable.ic_warning, "Weak RNG (java.util.Random)", "Made by an app using Java's insecure clock-seeded RNG?", "java util random android lcg clock currentTimeMillis") { construirJavaRandom() }
+        reg(A, R.drawable.ic_warning, "Weak RNG (glibc rand)", "Made by a Linux script using srand(time) + rand()?", "glibc rand srand time linux c random") { construirGlibc() }
         reg(A, R.drawable.ic_eye, "Public-key exposure", "Addresses that already revealed their public key (quantum / privacy)", "quantum exposure pubkey reuse p2tr p2pk") { construirExposicion() }
         reg(A, R.drawable.ic_warning, "Polynonce (nonce recurrence)", "Keys exposed by polynomially-related nonces (incl. half-half)", "polynonce recurrence nonce half-half kudelski") { construirPolynonce() }
         reg(A, R.drawable.ic_warning, "Reused nonce across a wallet", "Scan an xpub or addresses for any repeated signature r", "reused r nonce wallet xpub scan") { construirRscanWallet() }
@@ -2104,6 +2106,10 @@ class PubkeyToolsActivity : Activity() {
     @Volatile private var edCorriendo = false
     @Volatile private var pmCorriendo = false
     @Volatile private var pmCancelado = false
+    @Volatile private var jrCorriendo = false
+    @Volatile private var jrCancelado = false
+    @Volatile private var glCorriendo = false
+    @Volatile private var glCancelado = false
     private fun construirMilkSad() {
         desc("Checks whether YOUR seed phrase could have come from the broken \"bx seed\" generator " +
              "(Milk Sad, CVE-2023-39910): it seeded a random generator with only 32 bits, so the whole key " +
@@ -2311,6 +2317,157 @@ class PubkeyToolsActivity : Activity() {
         nota(AppTheme.TXT_MUTED, "Byte patterns: mt_rand()&255 (==%256), mt_rand(0,255), and a hex string of mt_rand(0,15) " +
              "nibbles — all verified against real PHP. “Try all” checks the three in turn. A site that derived bytes " +
              "another way would not match. Runs on this phone; nothing is sent anywhere.")
+    }
+
+    // ── Weak RNG check (java.util.Random, the insecure JDK/Android generator) ──
+    private fun construirJavaRandom() {
+        desc("Checks whether YOUR seed phrase could have come from java.util.Random instead of a secure " +
+             "generator. That is the standard INSECURE 48-bit generator in the Java/Android class library; some " +
+             "old or hand-made apps seeded it with System.currentTimeMillis() or a small number and took the seed " +
+             "bytes from it, so the whole key depends on a guessable seed. It covers the two common ways Java turns " +
+             "it into bytes (nextBytes and nextInt(256)). Your phrase stays on-device.")
+        val et = entrada("Your 12 / 24-word phrase", varias = true)
+        var modoSel = 0   // 0 = probar ambos, 1 = nextBytes, 2 = nextInt(256)
+        root.addView(Ui.segmented(this, listOf("Try both" to null, "nextBytes()" to null, "nextInt(256)" to null)) { modoSel = it })
+        var modoFechas = false
+        var etDesde: EditText? = null; var etHasta: EditText? = null
+        val seg = Ui.segmented(this, listOf("Small seed (0..2^32)" to null, "Date window (ms-seeded)" to null)) {
+            modoFechas = it == 1
+            val vis = if (modoFechas) android.view.View.VISIBLE else android.view.View.GONE
+            etDesde?.visibility = vis; etHasta?.visibility = vis
+        }
+        root.addView(seg)
+        etDesde = entrada("From date (YYYY-MM-DD, e.g. 2014-01-01)").apply { visibility = android.view.View.GONE }
+        etHasta = entrada("To date (≤ ~49 days later)").apply { visibility = android.view.View.GONE }
+        val salida = salidaBox()
+        val tvProg = TextView(this).apply { textSize = AppTheme.SP_CAPTION; setTextColor(AppTheme.TXT_SEC); setPadding(0, dp(8), 0, 0) }
+        fun diaASeg(t: String): Long? = try {
+            java.text.SimpleDateFormat("yyyy-MM-dd").apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }.parse(t.trim())?.time?.div(1000)
+        } catch (e: Exception) { null }
+        fun nomModo(m: Int) = if (m == 1) "nextInt(256)" else "nextBytes()"
+        lateinit var btn: Button
+        btn = boton("Check") {
+            if (jrCorriendo) { jrCancelado = true; HunterEngine.javarandDetener(); return@boton }
+            salida.removeAllViews()
+            val ent = Bip39.entropia(et.text.toString())
+            if (ent == null) { salida.addView(filaResultado("Not a valid phrase", "Enter a complete, valid BIP39 phrase.")); return@boton }
+            var ini = 0L; var fin = 0x100000000L
+            if (modoFechas) {
+                val d = diaASeg(etDesde!!.text.toString()); val h0 = diaASeg(etHasta!!.text.toString())
+                if (d == null || h0 == null || h0 <= d) { salida.addView(filaResultado("Bad dates", "Use YYYY-MM-DD, and 'to' after 'from'.")); return@boton }
+                ini = d * 1000L; fin = (h0 + 86400) * 1000L
+                if (fin - ini > 0x100000000L) { salida.addView(filaResultado("Window too long", "A millisecond-seeded window can be at most ~49 days.")); return@boton }
+            }
+            val hex = ent.joinToString("") { "%02x".format(it) }
+            val modos = if (modoSel == 0) listOf(0, 1) else listOf(modoSel - 1)
+            val hilos = maxOf(1, Runtime.getRuntime().availableProcessors() - 1)
+            jrCancelado = false; jrCorriendo = true; btn.text = "Stop"
+            val h = android.os.Handler(android.os.Looper.getMainLooper())
+            fun lanzar(idx: Int) {
+                val m = modos[idx]
+                val err = HunterEngine.javarandBuscar(hex, m, ini, fin, hilos)
+                if (err.isNotEmpty()) { jrCorriendo = false; btn.text = "Check"; salida.addView(filaResultado("Could not start", err)); return }
+                h.post(object : Runnable {
+                    override fun run() {
+                        val corre = HunterEngine.javarandCorriendo()
+                        val hechas = HunterEngine.javarandHechas(); val total = HunterEngine.javarandTotal().coerceAtLeast(1)
+                        val etq = if (modos.size > 1) "Mode ${idx + 1}/${modos.size} (${nomModo(m)}) · " else ""
+                        tvProg.text = etq + "scanned %,d of %,d seeds (%.2f %%)".format(hechas, total, hechas * 100.0 / total)
+                        if (corre) { h.postDelayed(this, 500); return }
+                        val sem = HunterEngine.javarandResultado()
+                        if (sem >= 0) {
+                            jrCorriendo = false; btn.text = "Check"
+                            salida.addView(filaResultado("⚠ VULNERABLE — java.util.Random", "Your phrase comes from java.util.Random — seed $sem, “${nomModo(m)}”. Anyone can rebuild its keys.", true))
+                            salida.addView(filaResultado("What to do", "Create a NEW wallet with a freshly generated phrase and move ALL your coins to it now."))
+                            return
+                        }
+                        if (jrCancelado) { jrCorriendo = false; btn.text = "Check"; salida.addView(filaResultado("Stopped", "Scan cancelled.")); return }
+                        if (idx + 1 < modos.size) { lanzar(idx + 1); return }
+                        jrCorriendo = false; btn.text = "Check"
+                        salida.addView(filaResultado("✓ Not found", if (modoFechas) "Not produced by java.util.Random in that date window." else "Your phrase was not produced by java.util.Random across those 2^32 seeds.", true))
+                    }
+                })
+            }
+            lanzar(0)
+        }
+        root.addView(tvProg)
+        nota(AppTheme.TXT_MUTED, "java.util.Random is the JDK's non-secure LCG (verified bit-exact against the real class). A " +
+             "millisecond-seeded window must be short; a small-integer seed uses the 0..2^32 range. Runs on this phone; nothing is sent anywhere.")
+    }
+
+    // ── Weak RNG check (glibc rand() after srand(time)) ─────────────────────
+    private fun construirGlibc() {
+        desc("Checks whether YOUR seed phrase could have come from a Linux script that did srand(time()) and " +
+             "then rand() to \"generate\" a key. glibc's rand() is NOT a secure generator, and seeding it with the " +
+             "clock leaves only the second it ran (32 bits). This reproduces GLIBC's rand() exactly (not Android's). " +
+             "It covers taking the low or the high byte of each rand(). Your phrase stays on-device.")
+        val et = entrada("Your 12 / 24-word phrase", varias = true)
+        var modoSel = 0   // 0 = probar ambos, 1 = byte bajo, 2 = byte alto
+        root.addView(Ui.segmented(this, listOf("Try both" to null, "low byte" to null, "high byte" to null)) { modoSel = it })
+        var modoFechas = false
+        var etDesde: EditText? = null; var etHasta: EditText? = null
+        val seg = Ui.segmented(this, listOf("All 2^32 seeds" to null, "Date window (seconds)" to null)) {
+            modoFechas = it == 1
+            val vis = if (modoFechas) android.view.View.VISIBLE else android.view.View.GONE
+            etDesde?.visibility = vis; etHasta?.visibility = vis
+        }
+        root.addView(seg)
+        etDesde = entrada("From date (YYYY-MM-DD, e.g. 2013-01-01)").apply { visibility = android.view.View.GONE }
+        etHasta = entrada("To date (YYYY-MM-DD)").apply { visibility = android.view.View.GONE }
+        val salida = salidaBox()
+        val tvProg = TextView(this).apply { textSize = AppTheme.SP_CAPTION; setTextColor(AppTheme.TXT_SEC); setPadding(0, dp(8), 0, 0) }
+        fun diaASeg(t: String): Long? = try {
+            java.text.SimpleDateFormat("yyyy-MM-dd").apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }.parse(t.trim())?.time?.div(1000)
+        } catch (e: Exception) { null }
+        fun nomModo(m: Int) = if (m == 1) "high byte" else "low byte"
+        lateinit var btn: Button
+        btn = boton("Check") {
+            if (glCorriendo) { glCancelado = true; HunterEngine.glibcDetener(); return@boton }
+            salida.removeAllViews()
+            val ent = Bip39.entropia(et.text.toString())
+            if (ent == null) { salida.addView(filaResultado("Not a valid phrase", "Enter a complete, valid BIP39 phrase.")); return@boton }
+            var ini = 0L; var fin = 0x100000000L
+            if (modoFechas) {
+                val d = diaASeg(etDesde!!.text.toString()); val h0 = diaASeg(etHasta!!.text.toString())
+                if (d == null || h0 == null || h0 <= d) { salida.addView(filaResultado("Bad dates", "Use YYYY-MM-DD, and 'to' after 'from'.")); return@boton }
+                ini = d; fin = (h0 + 86400).coerceAtMost(0x100000000L)
+            }
+            val hex = ent.joinToString("") { "%02x".format(it) }
+            val modos = if (modoSel == 0) listOf(0, 1) else listOf(modoSel - 1)
+            val hilos = maxOf(1, Runtime.getRuntime().availableProcessors() - 1)
+            glCancelado = false; glCorriendo = true; btn.text = "Stop"
+            val h = android.os.Handler(android.os.Looper.getMainLooper())
+            fun lanzar(idx: Int) {
+                val m = modos[idx]
+                val err = HunterEngine.glibcBuscar(hex, m, ini, fin, hilos)
+                if (err.isNotEmpty()) { glCorriendo = false; btn.text = "Check"; salida.addView(filaResultado("Could not start", err)); return }
+                h.post(object : Runnable {
+                    override fun run() {
+                        val corre = HunterEngine.glibcCorriendo()
+                        val hechas = HunterEngine.glibcHechas(); val total = HunterEngine.glibcTotal().coerceAtLeast(1)
+                        val etq = if (modos.size > 1) "Mode ${idx + 1}/${modos.size} (${nomModo(m)}) · " else ""
+                        tvProg.text = etq + "scanned %,d of %,d seeds (%.2f %%)".format(hechas, total, hechas * 100.0 / total)
+                        if (corre) { h.postDelayed(this, 500); return }
+                        val sem = HunterEngine.glibcResultado()
+                        if (sem >= 0) {
+                            glCorriendo = false; btn.text = "Check"
+                            val cuando = if (modoFechas) " (" + java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss 'UTC'").apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }.format(java.util.Date(sem * 1000)) + ")" else ""
+                            salida.addView(filaResultado("⚠ VULNERABLE — glibc rand()", "Your phrase comes from glibc rand() — seed $sem$cuando, “${nomModo(m)}”. Anyone can rebuild its keys.", true))
+                            salida.addView(filaResultado("What to do", "Create a NEW wallet with a freshly generated phrase and move ALL your coins to it now."))
+                            return
+                        }
+                        if (glCancelado) { glCorriendo = false; btn.text = "Check"; salida.addView(filaResultado("Stopped", "Scan cancelled.")); return }
+                        if (idx + 1 < modos.size) { lanzar(idx + 1); return }
+                        glCorriendo = false; btn.text = "Check"
+                        salida.addView(filaResultado("✓ Not found", if (modoFechas) "Not produced by glibc rand() in that date window." else "Your phrase was not produced by glibc rand() across all 2^32 seeds.", true))
+                    }
+                })
+            }
+            lanzar(0)
+        }
+        root.addView(tvProg)
+        nota(AppTheme.TXT_MUTED, "This reproduces GLIBC's rand() (Linux), not Android's. Verified bit-exact against the real glibc. " +
+             "Runs on this phone; nothing is sent anywhere.")
     }
 
     // ── Weak RNG check (Trust Wallet browser extension, CVE-2023-31290) ─────
@@ -4139,6 +4296,8 @@ class PubkeyToolsActivity : Activity() {
     override fun onDestroy() {
         try { HunterEngine.vanityStop() } catch (e: Throwable) {}
         try { HunterEngine.bsgsStop() } catch (e: Throwable) {}
+        try { HunterEngine.javarandDetener() } catch (e: Throwable) {}
+        try { HunterEngine.glibcDetener() } catch (e: Throwable) {}
         bsgsCorriendo = false
         bwCorriendo = false; nonceCorriendo = false; vanCorriendo = false; latCorriendo = false
         balCorriendo = false; sweepCorriendo = false; watchCorriendo = false; bcCorriendo = false; bip38Corriendo = false

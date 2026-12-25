@@ -165,6 +165,26 @@ object HunterEngine {
     external fun phpmtTotal(): Long
     external fun phpmtResultado(): Long
 
+    // Auditoria de claves hechas con java.util.Random (ver java_random.h): LCG de 48 bits de la JDK.
+    // modo 0 = nextBytes(byte[]), 1 = nextInt(256) por byte. [ini,fin) = rango de semillas (puede ser
+    // de 64 bits, p.ej. una ventana de currentTimeMillis()); el tamano del rango se limita a 2^32. Estado propio.
+    external fun javarandBuscar(entHex: String, modo: Int, ini: Long, fin: Long, hilos: Int): String
+    external fun javarandDetener()
+    external fun javarandCorriendo(): Boolean
+    external fun javarandHechas(): Long
+    external fun javarandTotal(): Long
+    external fun javarandResultado(): Long
+
+    // Auditoria de claves hechas con rand() de glibc tras srand(time) (ver glibc_rand.h): generador
+    // TYPE_3 de glibc (NO el de Android). modo 0 = byte bajo (rand()&0xFF), 1 = byte alto (rand()>>23).
+    // [ini,fin) = rango de semillas de 32 bits (a menudo una ventana de segundos). Estado propio.
+    external fun glibcBuscar(entHex: String, modo: Int, ini: Long, fin: Long, hilos: Int): String
+    external fun glibcDetener()
+    external fun glibcCorriendo(): Boolean
+    external fun glibcHechas(): Long
+    external fun glibcTotal(): Long
+    external fun glibcResultado(): Long
+
     /**
      * Operaciones de curva sueltas (ver ec_ops.h): "pub", "pub_mul", "pub_tweak", "pub_sum", "tr",
      * "ckd", "priv_sum", "sp_send", "xonly", "schnorr", "schnorr_ok", "ecdsa_ok", "ecdh_x".

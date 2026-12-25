@@ -42,6 +42,8 @@
 #include "semilla_dirigida.h"   /* escaneo de semilla débil dirigido por dirección */
 #include "entropia_debil.h"   /* auditoría de entropía degenerada (repetida/secuencial/entero) */
 #include "php_mtrand.h"       /* auditoría de carteras web hechas con mt_rand() de PHP */
+#include "java_random.h"      /* auditoría de claves hechas con java.util.Random (LCG de 48 bits) */
+#include "glibc_rand.h"       /* auditoría de claves hechas con rand() de glibc (TYPE_3, sembrado por tiempo) */
 #include "kangaroo.h"
 #include "fe_arm64.h"
 #include "gpu/gpu_kangaroo.h"
@@ -4406,5 +4408,106 @@ extern "C" JNIEXPORT jlong JNICALL
 Java_com_hunter_btc_HunterEngine_phpmtTotal(JNIEnv*, jobject){ return (jlong)g_pm_total.load(); }
 extern "C" JNIEXPORT jlong JNICALL
 Java_com_hunter_btc_HunterEngine_phpmtResultado(JNIEnv*, jobject){ return (jlong)g_pm_resultado.load(); }
+
+/* ── java.util.Random: estado propio (un barrido a la vez, aparte de los demás). */
+static std::atomic<bool>     g_jr_corriendo(false);
+static std::atomic<bool>     g_jr_cancel(false);
+static std::atomic<uint64_t> g_jr_hechas(0);
+static std::atomic<int64_t>  g_jr_resultado(-1);
+static std::atomic<uint64_t> g_jr_total(0);
+/* Barrido de [ini,fin) de java.util.Random, modo 0=nextBytes, 1=nextInt(256), contra la
+ * entropía [ent] (hex 16/24/32), con [hilos] hilos. La semilla puede ser de 64 bits (p.ej.
+ * una ventana de currentTimeMillis()), pero se limita el TAMAÑO del rango. "" si arrancó. */
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_hunter_btc_HunterEngine_javarandBuscar(JNIEnv *env, jobject, jstring jent, jint jmodo, jlong jini, jlong jfin, jint jhilos) {
+    if (g_jr_corriendo.load()) return env->NewStringUTF("already running");
+    const char *e = jent ? env->GetStringUTFChars(jent, nullptr) : nullptr;
+    std::string eh = e ? e : ""; if (e) env->ReleaseStringUTFChars(jent, e);
+    std::vector<uint8_t> ent;
+    if (!de_hex(eh, ent) || (ent.size() != 16 && ent.size() != 24 && ent.size() != 32)) return env->NewStringUTF("entropy must be 16/24/32 bytes");
+    int modo = (int)jmodo; if (modo != 0 && modo != 1) return env->NewStringUTF("bad mode");
+    uint64_t ini = (uint64_t)jini, fin = (uint64_t)jfin;
+    if (ini >= fin) return env->NewStringUTF("empty range");
+    if (fin - ini > 0x100000000ULL) return env->NewStringUTF("range too large (max 2^32)");
+    int n = jhilos > 0 ? (jhilos < 32 ? jhilos : 32) : 1;
+    g_jr_cancel.store(false); g_jr_hechas.store(0); g_jr_resultado.store(-1);
+    g_jr_total.store(fin - ini); g_jr_corriendo.store(true);
+    auto objetivo = std::make_shared<std::vector<uint8_t>>(ent);
+    std::thread([objetivo, ini, fin, n, modo]{
+        std::vector<std::thread> ts;
+        uint64_t paso = (fin - ini + n - 1) / n;
+        for (int t = 0; t < n; t++) {
+            uint64_t a = ini + (uint64_t)t * paso, b = std::min(fin, a + paso);
+            if (a >= b) break;
+            ts.emplace_back([objetivo, a, b, modo]{
+                int64_t r = javarand::buscar(objetivo->data(), (int)objetivo->size(), a, b, &g_jr_cancel, &g_jr_hechas, modo);
+                if (r >= 0) { g_jr_resultado.store(r); g_jr_cancel.store(true); }
+            });
+        }
+        for (auto &th : ts) th.join();
+        g_jr_corriendo.store(false);
+    }).detach();
+    return env->NewStringUTF("");
+}
+extern "C" JNIEXPORT void JNICALL
+Java_com_hunter_btc_HunterEngine_javarandDetener(JNIEnv*, jobject){ g_jr_cancel.store(true); }
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_hunter_btc_HunterEngine_javarandCorriendo(JNIEnv*, jobject){ return g_jr_corriendo.load(); }
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_hunter_btc_HunterEngine_javarandHechas(JNIEnv*, jobject){ return (jlong)g_jr_hechas.load(); }
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_hunter_btc_HunterEngine_javarandTotal(JNIEnv*, jobject){ return (jlong)g_jr_total.load(); }
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_hunter_btc_HunterEngine_javarandResultado(JNIEnv*, jobject){ return (jlong)g_jr_resultado.load(); }
+
+/* ── rand() de glibc: estado propio (un barrido a la vez, aparte de los demás). */
+static std::atomic<bool>     g_gl_corriendo(false);
+static std::atomic<bool>     g_gl_cancel(false);
+static std::atomic<uint64_t> g_gl_hechas(0);
+static std::atomic<int64_t>  g_gl_resultado(-1);
+static std::atomic<uint64_t> g_gl_total(0);
+/* Barrido de [ini,fin) de rand() de glibc, modo 0=byte bajo, 1=byte alto, contra la entropía
+ * [ent] (hex 16/24/32), con [hilos] hilos. La semilla es de 32 bits (srand). "" si arrancó. */
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_hunter_btc_HunterEngine_glibcBuscar(JNIEnv *env, jobject, jstring jent, jint jmodo, jlong jini, jlong jfin, jint jhilos) {
+    if (g_gl_corriendo.load()) return env->NewStringUTF("already running");
+    const char *e = jent ? env->GetStringUTFChars(jent, nullptr) : nullptr;
+    std::string eh = e ? e : ""; if (e) env->ReleaseStringUTFChars(jent, e);
+    std::vector<uint8_t> ent;
+    if (!de_hex(eh, ent) || (ent.size() != 16 && ent.size() != 24 && ent.size() != 32)) return env->NewStringUTF("entropy must be 16/24/32 bytes");
+    int modo = (int)jmodo; if (modo != 0 && modo != 1) return env->NewStringUTF("bad mode");
+    uint64_t ini = (uint64_t)jini, fin = (uint64_t)jfin;
+    if (fin > 0x100000000ULL) fin = 0x100000000ULL;
+    if (ini >= fin) return env->NewStringUTF("empty range");
+    int n = jhilos > 0 ? (jhilos < 32 ? jhilos : 32) : 1;
+    g_gl_cancel.store(false); g_gl_hechas.store(0); g_gl_resultado.store(-1);
+    g_gl_total.store(fin - ini); g_gl_corriendo.store(true);
+    auto objetivo = std::make_shared<std::vector<uint8_t>>(ent);
+    std::thread([objetivo, ini, fin, n, modo]{
+        std::vector<std::thread> ts;
+        uint64_t paso = (fin - ini + n - 1) / n;
+        for (int t = 0; t < n; t++) {
+            uint64_t a = ini + (uint64_t)t * paso, b = std::min(fin, a + paso);
+            if (a >= b) break;
+            ts.emplace_back([objetivo, a, b, modo]{
+                int64_t r = glibcrand::buscar(objetivo->data(), (int)objetivo->size(), a, b, &g_gl_cancel, &g_gl_hechas, modo);
+                if (r >= 0) { g_gl_resultado.store(r); g_gl_cancel.store(true); }
+            });
+        }
+        for (auto &th : ts) th.join();
+        g_gl_corriendo.store(false);
+    }).detach();
+    return env->NewStringUTF("");
+}
+extern "C" JNIEXPORT void JNICALL
+Java_com_hunter_btc_HunterEngine_glibcDetener(JNIEnv*, jobject){ g_gl_cancel.store(true); }
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_hunter_btc_HunterEngine_glibcCorriendo(JNIEnv*, jobject){ return g_gl_corriendo.load(); }
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_hunter_btc_HunterEngine_glibcHechas(JNIEnv*, jobject){ return (jlong)g_gl_hechas.load(); }
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_hunter_btc_HunterEngine_glibcTotal(JNIEnv*, jobject){ return (jlong)g_gl_total.load(); }
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_hunter_btc_HunterEngine_glibcResultado(JNIEnv*, jobject){ return (jlong)g_gl_resultado.load(); }
 
 }
