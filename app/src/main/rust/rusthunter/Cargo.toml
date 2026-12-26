@@ -11,9 +11,26 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 jni = "0.21"
+# Hashes/KDF puros (RustCrypto), auditados y sin OpenSSL. Para WarpWallet y bloques posteriores.
+scrypt = { version = "0.11", default-features = false }
+pbkdf2 = { version = "0.12", default-features = false }
+sha2 = { version = "0.10", default-features = false }
 
 [profile.release]
 opt-level = 3
 lto = true
 codegen-units = 1
 panic = "abort"
+
+# En perfil dev (cargo test), optimiza sólo las crates de cripto: scrypt N=2^18 sin
+# optimizar tarda minutos; así los tests de host corren en segundos.
+[profile.dev.package.scrypt]
+opt-level = 3
+[profile.dev.package.salsa20]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.pbkdf2]
+opt-level = 3
+[profile.dev.package.hmac]
+opt-level = 3

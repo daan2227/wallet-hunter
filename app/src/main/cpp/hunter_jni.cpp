@@ -38,11 +38,10 @@
 #include <openssl/ripemd.h>
 #include "jac_batch.h"
 #include "ec_ops.h"
-/* Las auditorías javarand/glibc/entdebil/phpmt se migraron a Rust (librusthunter.so):
+/* Las auditorías javarand/glibc/entdebil/phpmt/warpwallet se migraron a Rust (librusthunter.so):
    ver app/src/main/rust/rusthunter/src/weak/. Sus símbolos JNI viven ahora sólo allí. */
 #include "milksad.h"   /* auditoría del RNG roto de bx (Milk Sad) */
 #include "semilla_dirigida.h"   /* escaneo de semilla débil dirigido por dirección */
-#include "warpwallet.h"       /* auditoría de brainwallets WarpWallet (scrypt 2^18 XOR pbkdf2-sha256 2^16) */
 #include "kangaroo.h"
 #include "fe_arm64.h"
 #include "gpu/gpu_kangaroo.h"
@@ -4305,19 +4304,5 @@ Java_com_hunter_btc_HunterEngine_iosBuscar(JNIEnv *env, jobject, jstring jent, j
     return env->NewStringUTF("");
 }
 
-/* ── WarpWallet (brainwallet reforzado, keybase.io/warp): clave = scrypt(frase|01,sal|01,N=2^18)
- *    XOR PBKDF2-HMAC-SHA256(frase|02,sal|02,2^16). Devuelve 64 hex, o "" si falla (p.ej. sin RAM). */
-extern "C" JNIEXPORT jstring JNICALL
-Java_com_hunter_btc_HunterEngine_warpwallet(JNIEnv *env, jobject, jstring jpass, jstring jsalt) {
-    const char *p = jpass ? env->GetStringUTFChars(jpass, nullptr) : nullptr;
-    std::string pass = p ? p : ""; if (p) env->ReleaseStringUTFChars(jpass, p);
-    const char *s = jsalt ? env->GetStringUTFChars(jsalt, nullptr) : nullptr;
-    std::string sal = s ? s : ""; if (s) env->ReleaseStringUTFChars(jsalt, s);
-    uint8_t out[32];
-    if (!warpwallet::clave(pass, sal, out)) return env->NewStringUTF("");
-    std::string r = a_hex(out, 32);
-    OPENSSL_cleanse(out, 32);
-    return env->NewStringUTF(r.c_str());
-}
 
 }

@@ -9,6 +9,7 @@
 //! vectores de referencia.
 
 mod sweep;
+mod warpwallet;
 mod weak;
 
 use jni::objects::{JClass, JString};
@@ -27,6 +28,20 @@ fn ret(env: &JNIEnv, s: &str) -> jstring {
         Ok(j) => j.into_raw(),
         Err(_) => std::ptr::null_mut(),
     }
+}
+
+fn jstr(env: &mut JNIEnv, j: &JString) -> String {
+    env.get_string(j).map(|s| s.into()).unwrap_or_default()
+}
+
+fn a_hex(b: &[u8]) -> String {
+    const H: &[u8; 16] = b"0123456789abcdef";
+    let mut s = String::with_capacity(b.len() * 2);
+    for &x in b {
+        s.push(H[(x >> 4) as usize] as char);
+        s.push(H[(x & 0xF) as usize] as char);
+    }
+    s
 }
 
 fn leer_hex(env: &mut JNIEnv, jent: &JString) -> Option<Vec<u8>> {
@@ -149,3 +164,16 @@ estado_jni!(PM,
     Java_com_hunter_btc_HunterEngine_phpmtHechas,
     Java_com_hunter_btc_HunterEngine_phpmtTotal,
     Java_com_hunter_btc_HunterEngine_phpmtResultado);
+
+// ── WarpWallet ───────────────────────────────────────────────────────────────
+#[no_mangle]
+pub extern "system" fn Java_com_hunter_btc_HunterEngine_warpwallet(
+    mut env: JNIEnv, _c: JClass, jfrase: JString, jsal: JString,
+) -> jstring {
+    let frase = jstr(&mut env, &jfrase);
+    let sal = jstr(&mut env, &jsal);
+    match warpwallet::clave(frase.as_bytes(), sal.as_bytes()) {
+        Some(k) => ret(&env, &a_hex(&k)),
+        None => ret(&env, ""),   // sin memoria para scrypt (como el C++)
+    }
+}
