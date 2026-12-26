@@ -3,7 +3,7 @@
 
 use super::field::{self as f, Fe, GX, GY, ONE};
 
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub struct Jp { pub x: Fe, pub y: Fe, pub z: Fe }
 
 impl Jp {

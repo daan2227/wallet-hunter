@@ -5,7 +5,6 @@ plugins {
 android {
     namespace 'com.hunter.btc'
     compileSdk 34
-    buildFeatures { prefab true }
     defaultConfig {
         ndk {
             abiFilters "arm64-v8a"
@@ -23,13 +22,6 @@ android {
         def compilacion = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInteger()
         versionCode compilacion
         versionName "1.0.$compilacion"
-        externalNativeBuild {
-            cmake {
-                cppFlags "-std=c++17 -O3"
-                cFlags "-O3 -D_FILE_OFFSET_BITS=64"
-                arguments "-DANDROID_STL=c++_shared"
-            }
-        }
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
@@ -38,15 +30,11 @@ android {
     kotlinOptions {
         jvmTarget = '17'
     }
-    externalNativeBuild {
-        cmake {
-            path "src/main/cpp/CMakeLists.txt"
-            version "3.22.1"
-        }
-    }
-    // Migración a Rust: el crate app/src/main/rust/rusthunter produce
-    // librusthunter.so (tarea cargoBuildRust, cargo-ndk) y se empaqueta junto al
-    // libhunter_jni.so de C++. Cada símbolo JNI portado vive en un solo .so.
+    // Migración a Rust COMPLETA: todo el motor nativo (cartera, escaneo CPU,
+    // kangaroo, cliente ligero, minero y host GPU con ash) está en el crate
+    // app/src/main/rust/rusthunter → librusthunter.so (tarea cargoBuildRust,
+    // cargo-ndk). Ya no hay C++: se retiró libhunter_jni.so y su build CMake. Los
+    // .cpp quedan en src/main/cpp sólo como referencia (y para tools/ec-harness).
     sourceSets {
         main { jniLibs.srcDirs += ["$buildDir/rustJniLibs"] }
     }
@@ -126,7 +114,6 @@ tasks.configureEach { task ->
     if (task.name == 'preBuild') task.dependsOn 'cargoBuildRust'
 }
 dependencies {
-    implementation 'com.android.ndk.thirdparty:openssl:1.1.1l-beta-1'
     // Pruebas en la JVM (sin emulador): app/src/test. Sólo para testDebugUnitTest.
     testImplementation 'junit:junit:4.13.2'
     // org.json de verdad en las pruebas JVM (el de android.jar son huecos que lanzan «not mocked»).

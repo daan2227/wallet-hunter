@@ -1,15 +1,16 @@
 package com.hunter.btc
 
 /**
- * Puente nativo del cliente ligero (BIP157/158): la máquina de estados vive en C++
- * (sincro_btc.h) y no sabe de sockets; [LightClient] abre las conexiones y le reparte
- * los bytes. Todas las llamadas llevan el identificador que devuelve [nuevo].
+ * Puente nativo del cliente ligero (BIP157/158): la máquina de estados vive en Rust
+ * (rusthunter, módulo btc::sincro) y no sabe de sockets; [LightClient] abre las
+ * conexiones y le reparte los bytes. Todas las llamadas llevan el identificador que
+ * devuelve [nuevo].
  *
  * La propiedad "hunter.ligero.lib" sólo la usan las pruebas del escritorio, que cargan
- * una biblioteca con este puente solo; en el teléfono es siempre hunter_jni.
+ * una biblioteca con este puente solo; en el teléfono es siempre rusthunter.
  */
 object LightNative {
-    init { System.loadLibrary(System.getProperty("hunter.ligero.lib") ?: "hunter_jni") }
+    init { System.loadLibrary(System.getProperty("hunter.ligero.lib") ?: "rusthunter") }
 
     /** red 0 = principal. red 1 = cadena sintética de pruebas (con el génesis en hex). 0 si falla. */
     external fun nuevo(red: Int, genesisHex: String, minPares: Int, desde: Int, nonce: Long, scriptsHex: String, soloDifusion: Boolean): Long

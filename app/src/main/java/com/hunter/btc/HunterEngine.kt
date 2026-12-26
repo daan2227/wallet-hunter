@@ -2,9 +2,8 @@ package com.hunter.btc
 
 object HunterEngine {
     init {
-        System.loadLibrary("hunter_jni")
-        // Motor en Rust (migración incremental): los símbolos JNI ya portados
-        // viven aquí, no en libhunter_jni.so. Ver app/src/main/rust/rusthunter.
+        // Migración a Rust completa: TODO el motor nativo vive en librusthunter.so
+        // (ya no hay libhunter_jni.so). Ver app/src/main/rust/rusthunter.
         System.loadLibrary("rusthunter")
     }
 

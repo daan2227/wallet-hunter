@@ -35,6 +35,11 @@ use jni::JNIEnv;
 use crate::ec::field::{self as f, Fe};
 use crate::ec::group::{self, Jp};
 
+// El host GPU (Vulkan/ash) es submódulo: ve los elementos privados de kangaroo
+// (el contexto Kg, la tabla, las ops escalares, kg_resolver) por `super::`.
+#[path = "kangaroo_gpu.rs"]
+mod gpu_host;
+
 // ───────────────────────── parámetros fijos ─────────────────────────
 
 const KG_MAX_JUMPS: usize = 128;
@@ -1857,9 +1862,99 @@ struct KgGlobal {
     dbits: i32,
     ops_previas: u64,
     multi_pub_hex: Vec<String>,
+    gpu: Option<JoinHandle<()>>,
 }
 
 static KG: Mutex<Option<KgGlobal>> = Mutex::new(None);
+
+// ───────────────────────── control de la GPU ─────────────────────────
+// Reconecta setUsarGpu/gpuSaltos/gpuEstado (antes inertes en C++). Un hilo más
+// prepara la GPU y la hace saltar sobre la MISMA tabla que los hilos de CPU.
+static USAR_GPU: AtomicI32 = AtomicI32::new(0);
+static GPU_SALTOS: AtomicI64 = AtomicI64::new(0);
+static GPU_ESTADO: Mutex<String> = Mutex::new(String::new());
+
+fn gpu_estado(s: &str) {
+    *lk(&GPU_ESTADO) = s.to_string();
+}
+
+/// El hilo de la GPU: prepara el dispositivo (soltar 65.536 canguros tarda un
+/// par de segundos, por eso va dentro del hilo) y hace tandas de ~60 ms, que
+/// Android no corta, hasta que se pare o se encuentre la clave.
+fn gpu_thread(kg: Arc<Kg>) {
+    GPU_SALTOS.store(0, Ordering::Relaxed);
+    gpu_estado("starting");
+    let mut g = match gpu_host::GpuKg::crear(&kg, 1024, 64, kg_semilla(0x6770)) {
+        Ok(g) => g,
+        Err(e) => {
+            gpu_estado(&format!("error: {}", e));
+            return;
+        }
+    };
+    gpu_estado(&format!("running on {}", g.nombre));
+    let mut pasos = 4u32;
+    while kg.parar.load(Ordering::Relaxed) == 0 && kg.encontrado.load(Ordering::Relaxed) == 0 {
+        let seg = g.tanda(&kg, pasos);
+        GPU_SALTOS.store(g.saltos(), Ordering::Relaxed);
+        if seg < 0.03 && pasos < 4096 {
+            pasos *= 2;
+        } else if seg > 0.12 && pasos > 1 {
+            pasos /= 2;
+        }
+        let cpu = kg.cpu_limite.load(Ordering::Relaxed);
+        if cpu > 0 && cpu < 100 {
+            let dormir = seg * (100.0 - cpu as f64) / cpu as f64;
+            if dormir > 0.0005 {
+                std::thread::sleep(Duration::from_micros((dormir * 1e6) as u64));
+            }
+        }
+    }
+    drop(g);
+    gpu_estado("stopped");
+}
+
+/// ¿Le da tiempo a la GPU a aportar algo? Sus 65.536 canguros tienen que andar
+/// ~2^dbits saltos antes del primer distinguido; si eso pasa de una vigésima del
+/// trabajo esperado (1,4·√W), la clave casi siempre aparece antes de que la GPU
+/// cuente, y mientras le quita potencia a la CPU. En esos rangos no se usa.
+fn gpu_sirve(kg: &Kg) -> bool {
+    let arranque = 65536.0_f64 * (kg.dbits as f64).exp2();
+    let trabajo = 1.4 * ((if kg.bits > 0 { kg.bits } else { 1 }) as f64).exp2().sqrt();
+    arranque <= trabajo / 20.0
+}
+
+fn hilo_gpu(kg: &Arc<Kg>) -> Option<JoinHandle<()>> {
+    let kgc = Arc::clone(kg);
+    Some(std::thread::spawn(move || gpu_thread(kgc)))
+}
+
+/// Lanzamiento en la búsqueda de un objetivo (igual que el single-target del C++).
+fn lanzar_gpu(kg: &Arc<Kg>, hilos: i32) -> Option<JoinHandle<()>> {
+    let usar = USAR_GPU.load(Ordering::Relaxed) != 0;
+    if usar && hilos > 0 && kg.negacion {
+        if !gpu_sirve(kg) {
+            gpu_estado("not used: range too small for the GPU to catch up (it only helps from about #100 on)");
+            return None;
+        }
+        return hilo_gpu(kg);
+    }
+    gpu_estado(if usar { "not used (collector mode)" } else { "off" });
+    None
+}
+
+/// Lanzamiento en la búsqueda multiobjetivo (Weak): sin exigir hilos>0.
+fn lanzar_gpu_multi(kg: &Arc<Kg>) -> Option<JoinHandle<()>> {
+    let usar = USAR_GPU.load(Ordering::Relaxed) != 0;
+    if usar && kg.negacion && gpu_sirve(kg) {
+        return hilo_gpu(kg);
+    }
+    gpu_estado(if usar {
+        "not used (range too small, or no negation)"
+    } else {
+        "off"
+    });
+    None
+}
 
 fn jgetstr(env: &mut JNIEnv, j: &JString) -> String {
     env.get_string(j).map(|s| s.into()).unwrap_or_default()
@@ -2020,6 +2115,7 @@ pub extern "system" fn Java_com_hunter_btc_HunterEngine_kangarooStart(
         por_hilo = 4096;
     }
     let hs = lanzar_hilos(&kg, hilos, por_hilo);
+    let gpu = lanzar_gpu(&kg, hilos);
 
     *g = Some(KgGlobal {
         kg,
@@ -2032,6 +2128,7 @@ pub extern "system" fn Java_com_hunter_btc_HunterEngine_kangarooStart(
         dbits,
         ops_previas,
         multi_pub_hex: Vec::new(),
+        gpu,
     });
     JNI_TRUE
 }
@@ -2043,6 +2140,9 @@ pub extern "system" fn Java_com_hunter_btc_HunterEngine_kangarooStop(_env: JNIEn
         st.kg.parar.store(1, Ordering::SeqCst);
         let handles: Vec<JoinHandle<()>> = st.hilos.drain(..).collect();
         for h in handles {
+            let _ = h.join();
+        }
+        if let Some(h) = st.gpu.take() {
             let _ = h.join();
         }
         // guardar ANTES de liberar
@@ -2224,6 +2324,7 @@ pub extern "system" fn Java_com_hunter_btc_HunterEngine_kangarooMultiStart(
         por_hilo = 4096;
     }
     let hs = lanzar_hilos(&kg, hilos, por_hilo);
+    let gpu = lanzar_gpu_multi(&kg);
     *g = Some(KgGlobal {
         kg,
         hilos: hs,
@@ -2235,6 +2336,7 @@ pub extern "system" fn Java_com_hunter_btc_HunterEngine_kangarooMultiStart(
         dbits,
         ops_previas: 0,
         multi_pub_hex,
+        gpu,
     });
     jret(&env, "")
 }
@@ -2257,6 +2359,35 @@ pub extern "system" fn Java_com_hunter_btc_HunterEngine_kangarooMultiResult(env:
         }
     }
     jret(&env, &r)
+}
+
+/// Usar o no la GPU en la próxima búsqueda de Kangaroo.
+#[no_mangle]
+pub extern "system" fn Java_com_hunter_btc_HunterEngine_setUsarGpu(
+    _env: JNIEnv,
+    _c: JClass,
+    v: jboolean,
+) {
+    USAR_GPU.store(if v != 0 { 1 } else { 0 }, Ordering::Relaxed);
+}
+
+/// Saltos hechos por la GPU en esta búsqueda (ya incluidos en el total).
+#[no_mangle]
+pub extern "system" fn Java_com_hunter_btc_HunterEngine_gpuSaltos(
+    _env: JNIEnv,
+    _c: JClass,
+) -> jlong {
+    GPU_SALTOS.load(Ordering::Relaxed)
+}
+
+/// Qué está haciendo la GPU: "off", "starting", "running on X", "error: ...".
+#[no_mangle]
+pub extern "system" fn Java_com_hunter_btc_HunterEngine_gpuEstado(
+    env: JNIEnv,
+    _c: JClass,
+) -> jstring {
+    let s = lk(&GPU_ESTADO).clone();
+    jret(&env, &s)
 }
 
 // ───────────────────────── tests ─────────────────────────
