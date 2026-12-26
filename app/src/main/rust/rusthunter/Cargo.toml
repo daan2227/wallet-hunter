@@ -22,6 +22,8 @@ getrandom = { version = "0.2" }
 # Índice de 9 bytes mapeado en memoria (no se copia el fichero) y afinidad de CPU.
 memmap2 = "0.9"
 libc = "0.2"
+# Host Vulkan del motor GPU (gpuInfo + minero + kangaroo). Solo bindings + cargador dinámico de libvulkan.
+ash = "0.38"
 
 [profile.release]
 opt-level = 3

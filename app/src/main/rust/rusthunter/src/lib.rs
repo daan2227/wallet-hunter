@@ -30,6 +30,7 @@ mod bip39;
 mod sweep;
 mod warpwallet;
 mod weak;
+mod gpu;
 
 use jni::objects::{JClass, JString};
 use jni::sys::{jboolean, jint, jlong, jstring};

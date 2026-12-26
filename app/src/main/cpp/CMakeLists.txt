@@ -42,8 +42,6 @@ target_compile_options(secp256k1 PRIVATE
 )
 
 add_library(hunter_jni SHARED hunter_jni.cpp
-        gpu/gpu_jni.cpp
-        minero_jni.cpp
         sha512.cpp
         sha512_hw.cpp
 )
@@ -73,12 +71,11 @@ find_library(log-lib log)
 # openssl::ssl se enlazaba sin usarse: el C++ sólo incluye sha.h, ripemd.h,
 # hmac.h, evp.h y bn.h — ni una línea de TLS; lo de red va en Kotlin sobre JSSE.
 # Enlazarlo metía libssl.so (0,48 MB) en el APK para nada.
-# vulkan: sólo para la prueba de la GPU (gpu/gpu_jni.cpp). libvulkan.so viene
-# con Android desde la API 24; si el móvil no tiene Vulkan, la prueba lo dice.
+# vulkan ya no se enlaza aquí: todo el host GPU (gpuInfo, minero y kangaroo) está
+# en Rust (librusthunter, módulo gpu), que carga libvulkan.so dinámicamente (ash).
 target_link_libraries(hunter_jni
     secp256k1
     openssl::crypto
     ${log-lib}
-    vulkan
 )
 

@@ -16,18 +16,18 @@ use jni::JNIEnv;
 use sha2::compress256;
 use sha2::digest::generic_array::GenericArray;
 
-const MIN_H0: [u32; 8] = [
+pub(crate) const MIN_H0: [u32; 8] = [
     0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
 ];
 
-struct MinResultado {
-    encontrado: i64,
-    mejor_ceros: i32,
-    mejor_nonce: u32,
+pub(crate) struct MinResultado {
+    pub encontrado: i64,
+    pub mejor_ceros: i32,
+    pub mejor_nonce: u32,
 }
 
 #[inline]
-fn comprimir(state: &mut [u32; 8], block: &[u8; 64]) {
+pub(crate) fn comprimir(state: &mut [u32; 8], block: &[u8; 64]) {
     let b = GenericArray::clone_from_slice(block);
     compress256(state, std::slice::from_ref(&b));
 }
@@ -62,7 +62,7 @@ fn min_ceros(st: &[u32; 8]) -> i32 {
 }
 
 /// Prueba [cuantos] nonces desde [desde] (sin pasar de 0xffffffff).
-fn min_tanda(cab: &[u8; 80], desde: u32, cuantos: u32, obj: &[u32; 8], r: &mut MinResultado) -> u64 {
+pub(crate) fn min_tanda(cab: &[u8; 80], desde: u32, cuantos: u32, obj: &[u32; 8], r: &mut MinResultado) -> u64 {
     let mut mid = MIN_H0;
     let mut primero = [0u8; 64];
     primero.copy_from_slice(&cab[0..64]);
