@@ -1,0 +1,7 @@
+//! Núcleo de curva elíptica secp256k1 en Rust puro (sin libsecp256k1 ni k256),
+//! portado a mano desde app/src/main/cpp (jac_batch.h). Base de la derivación de
+//! claves, direcciones, firma y escaneo. Validado en tests de host contra vectores
+//! oficiales (k·G) y, en bloques posteriores, BIP32/BIP340/BIP352.
+#![allow(dead_code)] // cimiento EC; los bloques siguientes cablean cada función a JNI
+pub mod field;
+pub mod group;

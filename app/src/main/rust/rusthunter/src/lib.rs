@@ -8,6 +8,7 @@
 //! del banco `tools/ec-harness` de C++: verifican bit a bit contra los mismos
 //! vectores de referencia.
 
+mod ec;
 mod sweep;
 mod warpwallet;
 mod weak;
