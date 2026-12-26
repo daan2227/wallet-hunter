@@ -13,6 +13,7 @@ mod hashes;
 mod address;
 mod ec;
 mod bip32;
+mod bip38;
 mod hdwallet;
 mod bip39;
 mod sweep;
@@ -602,4 +603,48 @@ pub extern "system" fn Java_com_hunter_btc_HunterEngine_deriveAddresses(
 ) -> jstring {
     let mn = jstr(&mut env, &jmn);
     ret(&env, &hdwallet::derive_addresses_json(&mn, purpose, change, from, count, jtestnet != 0))
+}
+
+// ── BIP38 (scrypt + AES, EC puro) ─────────────────────────────────────────────
+#[no_mangle]
+pub extern "system" fn Java_com_hunter_btc_HunterEngine_bip38Cifrar(
+    mut env: JNIEnv, _c: JClass, jhex: JString, jpass: JString, comp: jboolean,
+) -> jstring {
+    let p = match hex32(&jstr(&mut env, &jhex)) { Some(x) => x, None => return ret(&env, "") };
+    let pass = jstr(&mut env, &jpass);
+    ret(&env, &bip38::cifrar(&p, pass.as_bytes(), comp != 0).unwrap_or_default())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_hunter_btc_HunterEngine_bip38Descifrar(
+    mut env: JNIEnv, _c: JClass, jkey: JString, jpass: JString,
+) -> jstring {
+    let k = jstr(&mut env, &jkey);
+    let utf8 = jstr(&mut env, &jpass);
+    let mut res = bip38::descifrar(&k, utf8.as_bytes());
+    // Fallback: bytes UTF-8 "modificado" de Java (codificación antigua de la app)
+    // para no dejar inaccesible una clave cifrada aquí con una contraseña no-BMP.
+    if res.is_none() {
+        if let Ok(js) = env.get_string(&jpass) {
+            let raw = js.to_bytes();
+            if raw != utf8.as_bytes() { res = bip38::descifrar(&k, raw); }
+        }
+    }
+    ret(&env, &res.unwrap_or_default())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_hunter_btc_HunterEngine_bip38Intermediate(
+    mut env: JNIEnv, _c: JClass, jpass: JString, jlot: jint, jseq: jint,
+) -> jstring {
+    let pass = jstr(&mut env, &jpass);
+    ret(&env, &bip38::intermediate(pass.as_bytes(), jlot, jseq).unwrap_or_default())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_hunter_btc_HunterEngine_bip38GenerarCifrada(
+    mut env: JNIEnv, _c: JClass, jinter: JString, comp: jboolean,
+) -> jstring {
+    let inter = jstr(&mut env, &jinter);
+    ret(&env, &bip38::generar_cifrada(&inter, comp != 0).unwrap_or_default())
 }
