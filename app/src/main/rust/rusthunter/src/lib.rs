@@ -22,6 +22,7 @@ mod vanity;
 mod bsgs;
 mod kangaroo;
 mod recovery;
+mod minero;
 mod ecops;
 mod bip39_words;
 mod bip39;

@@ -14,7 +14,7 @@ jni = "0.21"
 # Hashes/KDF puros (RustCrypto), auditados y sin OpenSSL. Para WarpWallet y bloques posteriores.
 scrypt = { version = "0.11", default-features = false }
 pbkdf2 = { version = "0.12", default-features = false }
-sha2 = { version = "0.10", default-features = false }
+sha2 = { version = "0.10", default-features = false, features = ["compress"] }
 ripemd = { version = "0.1", default-features = false }
 hmac = { version = "0.12", default-features = false }
 aes = { version = "0.8", default-features = false }
