@@ -458,7 +458,7 @@ fn bech32_checksum_ok(d38: &[u8]) -> bool {
     }
     chk == 1
 }
-fn bech32_to_h160(a: &str, out: &mut [u8; 20]) -> bool {
+pub(crate) fn bech32_to_h160(a: &str, out: &mut [u8; 20]) -> bool {
     let b = a.as_bytes();
     if b.len() != 42 || &b[..4] != b"bc1q" {
         return false;

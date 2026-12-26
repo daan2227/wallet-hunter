@@ -17,6 +17,7 @@ mod bip38;
 mod hdwallet;
 mod txbuild;
 mod motor;
+mod semdir;
 mod bip39_words;
 mod bip39;
 mod sweep;
