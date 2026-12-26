@@ -5,10 +5,10 @@ use crate::ec::group;
 use crate::encoding::base58check_encode;
 use crate::hashes::{hash160, sha256};
 
-const CHARSET: &[u8; 32] = b"qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+pub(crate) const CHARSET: &[u8; 32] = b"qpzry9x8gf2tvdw0s3jn54khce6mua7l";
 const GEN: [u32; 5] = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3];
 
-fn polymod(values: &[u8]) -> u32 {
+pub(crate) fn polymod(values: &[u8]) -> u32 {
     let mut chk = 1u32;
     for &v in values {
         let b = (chk >> 25) as u8;

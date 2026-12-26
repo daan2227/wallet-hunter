@@ -15,6 +15,7 @@ mod ec;
 mod bip32;
 mod bip38;
 mod hdwallet;
+mod txbuild;
 mod bip39;
 mod sweep;
 mod warpwallet;
@@ -647,4 +648,14 @@ pub extern "system" fn Java_com_hunter_btc_HunterEngine_bip38GenerarCifrada(
 ) -> jstring {
     let inter = jstr(&mut env, &jinter);
     ret(&env, &bip38::generar_cifrada(&inter, comp != 0).unwrap_or_default())
+}
+
+/// Construye y firma una transacción (JSON de entrada). Hex firmado o "ERROR:...".
+#[no_mangle]
+pub extern "system" fn Java_com_hunter_btc_HunterEngine_buildAndSignTx(
+    mut env: JNIEnv, _c: JClass, jreq: JString,
+) -> jstring {
+    let req = jstr(&mut env, &jreq);
+    if req.is_empty() { return ret(&env, "ERROR:invalid_params"); }
+    ret(&env, &txbuild::build_and_sign_tx(&req))
 }

@@ -25,6 +25,16 @@ pub fn hash160(d: &[u8]) -> [u8; 20] {
 use hmac::{Hmac, Mac};
 use sha2::Sha512;
 
+/// Tagged hash de BIP340: SHA256( SHA256(tag) || SHA256(tag) || data ).
+pub fn tagged_hash(tag: &[u8], data: &[u8]) -> [u8; 32] {
+    let th = sha256(tag);
+    let mut m = Vec::with_capacity(64 + data.len());
+    m.extend_from_slice(&th);
+    m.extend_from_slice(&th);
+    m.extend_from_slice(data);
+    sha256(&m)
+}
+
 /// HMAC-SHA256 (RFC6979).
 pub fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
     let mut m = <Hmac<Sha256>>::new_from_slice(key).expect("hmac key");

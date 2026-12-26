@@ -7,6 +7,7 @@ pub mod field;
 pub mod group;
 pub mod scalar;
 pub mod ecdsa;
+pub mod schnorr;
 
 /// Alias público para el parser estricto de rutas BIP32 (usado por JNI).
 pub fn bip32_ruta(p: &str) -> Option<Vec<u32>> { crate::bip32::ruta_parse(p) }
