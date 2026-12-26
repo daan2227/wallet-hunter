@@ -1187,30 +1187,6 @@ static void *load_fn(void *){
    ========================================================= */
 extern "C" {
 
-JNIEXPORT void JNICALL
-Java_com_hunter_btc_HunterEngine_loadCsv(JNIEnv *env,jobject,jstring path){
-    /* La carga libera y vuelve a reservar (o desmapea) g_h160, el bloom y el
-       índice que leen los hilos del escáner. Con el escáner en marcha eso era
-       leer memoria liberada; y dos cargas seguidas liberaban lo mismo dos
-       veces. Se rechaza mientras corre, y la carga se reserva ANTES de lanzar
-       el hilo (no dentro), para que una segunda llamada vea que ya hay una. */
-    if(g_running.load()){
-        snprintf(g_load_status,sizeof(g_load_status),"Stop the scan before loading another dataset");
-        return;
-    }
-    bool libre=false;
-    if(!g_loading.compare_exchange_strong(libre,true)){
-        snprintf(g_load_status,sizeof(g_load_status),"A dataset is already loading");
-        return;
-    }
-    const char *p=path?env->GetStringUTFChars(path,nullptr):nullptr;
-    if(!p){ g_loading.store(false); return; }
-    strncpy(g_csv_path,p,sizeof(g_csv_path)-1); g_csv_path[sizeof(g_csv_path)-1]='\0';
-    env->ReleaseStringUTFChars(path,p);
-    pthread_t t;
-    if(pthread_create(&t,nullptr,load_fn,nullptr)!=0){ g_loading.store(false); return; }
-    pthread_detach(t);
-}
 
 /* Se llama al cargar la libreria, desde el hilo de System.loadLibrary y con el
    cargador de clases de la app: es el unico momento en que FindClass encuentra
@@ -1234,96 +1210,12 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *){
     return JNI_VERSION_1_6;
 }
 
-/* Saca un hallazgo que no se pudo entregar al baul, o "" si no queda. */
-JNIEXPORT jstring JNICALL
-Java_com_hunter_btc_HunterEngine_popPorGuardar(JNIEnv *env,jobject){
-    std::lock_guard<std::mutex> lk(g_por_guardar_mtx);
-    if(g_por_guardar.empty()) return env->NewStringUTF("");
-    std::string s=g_por_guardar.front(); g_por_guardar.pop_front();
-    return env->NewStringUTF(s.c_str());
-}
-
-/* Devuelve uno que la app no pudo guardar, para que no se pierda. */
-JNIEXPORT void JNICALL
-Java_com_hunter_btc_HunterEngine_devolverPorGuardar(JNIEnv *env,jobject,jstring l){
-    const char *p=env->GetStringUTFChars(l,nullptr);
-    if(!p) return;
-    {
-        std::lock_guard<std::mutex> lk(g_por_guardar_mtx);
-        g_por_guardar.push_front(std::string(p));
-    }
-    env->ReleaseStringUTFChars(l,p);
-}
-
-JNIEXPORT void JNICALL
-Java_com_hunter_btc_HunterEngine_setMode(JNIEnv *,jobject,jint mode){
-    g_mode.store(mode);
-}
 
 
 
-JNIEXPORT void JNICALL
-Java_com_hunter_btc_HunterEngine_setRange(JNIEnv *env,jobject,jstring start,jstring end){
-    /* Los hilos leen g_range_* sin cerrojo: cambiarlo con el motor en marcha
-       daba claves fuera del rango elegido. Con el motor parado, sin problema. */
-    if(g_running.load()){ add_log("setRange ignored: the engine is running"); return; }
-    const char *s=start?env->GetStringUTFChars(start,nullptr):nullptr;
-    const char *e=end?env->GetStringUTFChars(end,nullptr):nullptr;
-    if(!s||!e){ if(s) env->ReleaseStringUTFChars(start,s); if(e) env->ReleaseStringUTFChars(end,e); return; }
-    hex_to_bytes32(s,g_range_start);
-    hex_to_bytes32(e,g_range_end);
-    env->ReleaseStringUTFChars(start,s);
-    env->ReleaseStringUTFChars(end,e);
-    precompute_range();
-    /* El secuencial empieza SIEMPRE en el principio del rango nuevo. Antes la
-       posicion solo se ponia al tocar el selector, asi que tras cambiar de
-       bloque seguia donde se quedo el anterior (o en 0). */
-    { std::lock_guard<std::mutex> lk(g_seq_mutex); memcpy(g_seq_pos,g_range_start,32); }
-}
 
-JNIEXPORT void JNICALL
-Java_com_hunter_btc_HunterEngine_startHunting(JNIEnv *,jobject,jint threads,jint cpuLimit){
-    install_crash_handlers();
-    if(g_stopping.load())return;   /* workers de la sesión anterior aún vivos */
-    if(g_loading.load())return;    /* el dataset se está cargando: g_h160 cambia */
-    if(!g_csv_loaded.load()&&g_mode.load()!=1&&g_mode.load()!=2)return;
-    /* Se reserva el motor de forma atómica: antes se miraba g_running aquí y se
-       ponía a true más abajo, y dos llamadas a la vez (la pantalla y el
-       watchdog) arrancaban dos tandas de hilos sobre el mismo g_workers[]. */
-    { bool libre=false; if(!g_running.compare_exchange_strong(libre,true)) return; }
-    g_nthreads.store(threads);g_cpu_limit.store(cpuLimit);
-    g_stop.store(false);g_count.store(0);g_found.store(0);g_wps.store(0);
-    g_objetivo_hallado.store(0);
-    g_seq_en_curso.store(0); g_seq_agotado.store(0); g_rango_completo.store(0);
-    { std::lock_guard<std::mutex> lk(g_seq_mutex); memcpy(g_seq_pos,g_range_start,32); g_en_vuelo.clear(); }
-    g_last_count=0;g_last_wps_t=time(nullptr);
-    g_start_time=time(nullptr);
-    int n=threads>MAX_THREADS?MAX_THREADS:threads;
-    void *(*fn)(void*) = (g_mode.load()==1) ? worker_puzzle_fn :
-                          (g_mode.load()==2) ? worker_rawkey_fn : worker_bip39_fn;
-    /* Se pasaba nullptr, así que ningún worker conocía su índice y todos
-       acababan compitiendo por un único núcleo. */
-    // Mientras se crean los hilos, la parada espera: un worker que acierta de inmediato (puzzle #1) llamaba a
-    // parar_motor con g_active aún sin fijar, el joiner no recogía a nadie y se quedaban hilos sueltos. Y si
-    // pthread_create falla, no se une un pthread_t que nunca existió.
-    g_arrancando.store(true);
-    int creados=0;
-    for(int i=0;i<n;i++){
-        if(pthread_create(&g_workers[i],nullptr,fn,(void*)(intptr_t)i)!=0) break;
-        creados++;
-    }
-    g_active=creados;
-    g_arrancando.store(false);
-    if(creados==0){
-        g_running.store(false);
-        add_log("Could not start any worker thread");
-        return;
-    }
-    if(creados<n) add_log("Only "+std::to_string(creados)+" of "+std::to_string(n)+" worker threads could start");
-    n=creados;
-    const char *modeStr=(g_mode.load()==1)?"PUZZLE":(g_mode.load()==2)?"RAWKEY":"BIP39";
-    add_log(std::string("Started | mode:")+modeStr+" | threads:"+std::to_string(n)+" | CPU:"+std::to_string(cpuLimit)+"%");
-}
+
+
 
 /* Parar de verdad.
  *
@@ -1350,107 +1242,23 @@ static void parar_motor(){
     }).detach();
 }
 
-JNIEXPORT void JNICALL
-Java_com_hunter_btc_HunterEngine_stopHunting(JNIEnv *,jobject){
-    parar_motor();
-}
-
-/* ¿Hay una parada en curso? La UI lo usa para no aceptar pulsaciones mientras
-   los workers todavía no han terminado. */
-JNIEXPORT jboolean JNICALL
-Java_com_hunter_btc_HunterEngine_isStopping(JNIEnv *,jobject){return (jboolean)g_stopping.load();}
-
-JNIEXPORT void JNICALL
-Java_com_hunter_btc_HunterEngine_setCpuLimit(JNIEnv *,jobject,jint v){g_cpu_limit.store(v);}
-
-/* Máscara de rutas BIP39: bit0 = BIP44, bit1 = BIP84, bit2 = BIP49, bit3 = BIP86. Al menos una.
- * Antes se recortaba a (mask&3): marcar sólo BIP86 daba 0 y caía en BIP44+BIP84, y BIP49/BIP86 no se
- * podían activar nunca (falso negativo sin aviso). */
-JNIEXPORT void JNICALL
-Java_com_hunter_btc_HunterEngine_setBip39Paths(JNIEnv *,jobject,jint mask){
-    g_bip39_paths.store((mask&15)==0 ? 3 : (mask&15));
-}
 
 
-JNIEXPORT jlong JNICALL
-Java_com_hunter_btc_HunterEngine_getCsvCount(JNIEnv *,jobject){
-    return (jlong)g_total;
-}
 
-JNIEXPORT jboolean JNICALL
-Java_com_hunter_btc_HunterEngine_isCsvLoaded(JNIEnv *,jobject){return (jboolean)g_csv_loaded.load();}
 
-/* Descarga el dataset y libera su memoria (bloom, hashes, el índice mmap).
- * No hace nada si el motor está escaneando o cargando. Devuelve si descargó. */
-JNIEXPORT jboolean JNICALL
-Java_com_hunter_btc_HunterEngine_unloadCsv(JNIEnv *,jobject){
-    if(g_running.load() || g_loading.load()) return JNI_FALSE;
-    g_csv_loaded.store(false);
-    if(g_h160){free(g_h160); g_h160=nullptr;} g_total=0;
-    if(g_xonly){free(g_xonly); g_xonly=nullptr;} g_total_tr=0;
-    if(g_bloom.bits){ bloom_free(&g_bloom); g_bloom.bits=nullptr; g_bloom.nbits=0; }
-    if(g_bloom_tr.bits){ bloom_free(&g_bloom_tr); g_bloom_tr.bits=nullptr; g_bloom_tr.nbits=0; }
-    if(g_i9.d) i9_cerrar(&g_i9);
-    g_csv_path[0]='\0';
-    return JNI_TRUE;
-}
 
-JNIEXPORT jboolean JNICALL
-Java_com_hunter_btc_HunterEngine_isLoading(JNIEnv *,jobject){return (jboolean)g_loading.load();}
 
-JNIEXPORT jboolean JNICALL
-Java_com_hunter_btc_HunterEngine_isRunning(JNIEnv *,jobject){return (jboolean)g_running.load();}
 
-JNIEXPORT jstring JNICALL
-Java_com_hunter_btc_HunterEngine_getLoadStatus(JNIEnv *env,jobject){return env->NewStringUTF(g_load_status);}
 
-JNIEXPORT jdouble JNICALL
-Java_com_hunter_btc_HunterEngine_getWps(JNIEnv *,jobject){
-    time_t now=time(nullptr);
-    if(now!=g_last_wps_t&&g_last_wps_t>0){
-        long cur=g_count.load();double el=difftime(now,g_last_wps_t);
-        if(el>0)g_wps.store((cur-g_last_count)/el);
-        g_last_count=cur;g_last_wps_t=now;
-    } else if(g_last_wps_t==0) g_last_wps_t=now;
-    return g_wps.load();
-}
 
-JNIEXPORT jlong JNICALL
-Java_com_hunter_btc_HunterEngine_getCount(JNIEnv *,jobject){return (jlong)g_count.load();}
 
-JNIEXPORT jlong JNICALL
-Java_com_hunter_btc_HunterEngine_getFound(JNIEnv *,jobject){return (jlong)g_found.load();}
 
-JNIEXPORT jlong JNICALL
-Java_com_hunter_btc_HunterEngine_getElapsed(JNIEnv *,jobject){
-    if(g_start_time==0)return 0;
-    return (jlong)difftime(time(nullptr),g_start_time);
-}
 
-JNIEXPORT jstring JNICALL
-Java_com_hunter_btc_HunterEngine_popLog(JNIEnv *env,jobject){
-    std::lock_guard<std::mutex> lk(g_log_mutex);
-    if(g_log.empty())return env->NewStringUTF("");
-    std::string s=g_log.front();g_log.pop_front();
-    return env->NewStringUTF(s.c_str());
-}
 
-/* ¿Ha aparecido ya el objetivo unico?
- *
- * Sirve para distinguir "el motor se ha parado solo porque ha terminado" de
- * "el motor se ha parado y no se sabe por que", que es lo que mira el watchdog
- * para decidir si relanzar. Sin esto, encontrar la clave y que el watchdog la
- * vuelva a buscar es lo mismo desde fuera. */
-JNIEXPORT jboolean JNICALL
-Java_com_hunter_btc_HunterEngine_objetivoHallado(JNIEnv *,jobject){
-    return (jboolean)(g_objetivo_hallado.load()!=0);
-}
 
-JNIEXPORT jstring JNICALL
-Java_com_hunter_btc_HunterEngine_getMatches(JNIEnv *env,jobject){
-    std::string all=coinc_texto(&g_matches);
-    return env->NewStringUTF(all.c_str());
-}
+
+
+
 
 
 
@@ -1491,32 +1299,7 @@ static void pub_to_addr(const uint8_t *ser, size_t l, char *addr){
 
 
 
-JNIEXPORT void JNICALL
-Java_com_hunter_btc_HunterEngine_setTarget(JNIEnv *env,jobject,jstring addr){
-    /* Los hilos comparan con g_target_h160 sin cerrojo: con el motor en marcha
-       se podía comparar contra un objetivo a medio escribir. */
-    if(g_running.load()){ add_log("setTarget ignored: the engine is running"); return; }
-    const char *a=addr?env->GetStringUTFChars(addr,nullptr):nullptr;
-    if(a&&a[0]){
-        uint8_t h160[20]={0};
-        if(addr_to_h160(a,h160)){
-            memcpy(g_target_h160,h160,20);
-            g_has_target=1;
-            add_log(std::string("Target: ")+a);
-        } else {
-            g_has_target=0;
-            add_log("ERROR: invalid address");
-        }
-    } else {
-        g_has_target=0;
-    }
-    if(a) env->ReleaseStringUTFChars(addr,a);
-}
 
-JNIEXPORT jboolean JNICALL
-Java_com_hunter_btc_HunterEngine_hasTarget(JNIEnv *,jobject){
-    return (jboolean)(g_has_target==1);
-}
 
 
 
@@ -1604,62 +1387,13 @@ static int64_t json_int(const std::string &j,const char *key){
 
 
 
-JNIEXPORT jstring JNICALL
-Java_com_hunter_btc_HunterEngine_getLastKey(JNIEnv *env,jobject){
-    // En secuencial, desde donde hay que reanudar: el lote sin terminar más bajo (lo que otros hilos dejaron a
-    // medias al parar), no el último repartido.
-    uint8_t reanuda[32]; bool hay_en_vuelo=false;
-    if(g_sequential.load()!=0){
-        std::lock_guard<std::mutex> ls(g_seq_mutex);
-        if(!g_en_vuelo.empty()){ memcpy(reanuda,g_en_vuelo.begin()->first.data(),32); hay_en_vuelo=true; }
-    }
-    std::lock_guard<std::mutex> lk(g_last_key_mutex);
-    char hex[65];
-    for(int i=0;i<32;i++) sprintf(hex+i*2,"%02x",hay_en_vuelo?reanuda[i]:g_last_key[i]);
-    hex[64]=0;
-    return env->NewStringUTF(hex);
-}
-
-JNIEXPORT void JNICALL
-Java_com_hunter_btc_HunterEngine_setBigCores(JNIEnv *env, jobject, jintArray cores, jboolean enable){
-    g_use_affinity = enable;
-    if (!enable) return;
-    jint *c = env->GetIntArrayElements(cores, nullptr);
-    int n = env->GetArrayLength(cores);
-    g_n_big_cores = 0;
-    for(int i=0;i<n&&i<8;i++){
-        g_big_cores[i]=c[i];
-        if(c[i]>=0) g_n_big_cores++;
-    }
-    env->ReleaseIntArrayElements(cores, c, JNI_ABORT);
-}
-
-JNIEXPORT void JNICALL
-Java_com_hunter_btc_HunterEngine_setBatchSize(JNIEnv *env, jobject, jint size){
-    g_batch_size.store(size);
-}
-
-JNIEXPORT void JNICALL
-Java_com_hunter_btc_HunterEngine_setSequential(JNIEnv *env, jobject, jboolean seq){
-    g_sequential.store(seq ? 1 : 0);
-    if(seq) {
-        std::lock_guard<std::mutex> lk(g_seq_mutex);
-        memcpy(g_seq_pos, g_range_start, 32);
-    }
-}
 
 
 
-/* ¿Se paro el motor porque el secuencial recorrio el rango entero? */
-JNIEXPORT jboolean JNICALL
-Java_com_hunter_btc_HunterEngine_rangoCompleto(JNIEnv *, jobject){
-    return (jboolean)(g_rango_completo.load()!=0);
-}
 
-JNIEXPORT jint JNICALL
-Java_com_hunter_btc_HunterEngine_getBatchSize(JNIEnv *env, jobject){
-    return g_batch_size.load();
-}
+
+
+
 
 
 /* ===================== KANGAROO ===================== */
@@ -2485,85 +2219,7 @@ static void *tr_worker_fn(void *arg){
     return nullptr;
 }
 
-extern "C" JNIEXPORT void JNICALL
-Java_com_hunter_btc_HunterEngine_taprootCargarObjetivos(JNIEnv *env, jobject, jstring path){
-    if(g_tr_corriendo.load()){ add_log("taprootCargarObjetivos: stop the scan first"); return; }
-    const char *p = path?env->GetStringUTFChars(path,nullptr):nullptr;
-    if(!p) return;
-    g_tr_path.assign(p);
-    env->ReleaseStringUTFChars(path,p);
-    bool libre=false;
-    if(!g_tr_cargando.compare_exchange_strong(libre,true)) return;
-    std::thread(tr_load_fn, nullptr).detach();
-}
-extern "C" JNIEXPORT jboolean JNICALL
-Java_com_hunter_btc_HunterEngine_taprootCargando(JNIEnv*, jobject){ return g_tr_cargando.load(); }
-extern "C" JNIEXPORT jstring JNICALL
-Java_com_hunter_btc_HunterEngine_taprootEstadoCarga(JNIEnv *env, jobject){
-    std::lock_guard<std::mutex> lk(g_tr_status_mtx);
-    return env->NewStringUTF(g_tr_status);
-}
-extern "C" JNIEXPORT jlong JNICALL
-Java_com_hunter_btc_HunterEngine_taprootObjetivos(JNIEnv*, jobject){ return (jlong)g_tr_obj.n; }
 
-/* [startHex] 64 hex (32 bytes, big-endian): el principio del rango. [anchoStr] el número de
-   candidatas a probar (decimal, hasta 2^40), como texto porque no cabe en un jint. */
-extern "C" JNIEXPORT jstring JNICALL
-Java_com_hunter_btc_HunterEngine_taprootIniciar(JNIEnv *env, jobject, jstring startHex, jstring anchoStr, jint hilos){
-    if(g_tr_corriendo.load()) return env->NewStringUTF("Already running");
-    if(g_tr_cargando.load()) return env->NewStringUTF("Still loading the target list");
-    if(!g_tr_obj.n) return env->NewStringUTF("No target addresses loaded");
-    const char *sh = startHex?env->GetStringUTFChars(startHex,nullptr):nullptr;
-    const char *aw = anchoStr?env->GetStringUTFChars(anchoStr,nullptr):nullptr;
-    if(!sh || !aw || strlen(sh)!=64){
-        if(sh) env->ReleaseStringUTFChars(startHex,sh); if(aw) env->ReleaseStringUTFChars(anchoStr,aw);
-        return env->NewStringUTF("Bad start/width");
-    }
-    hex_to_bytes32(sh,g_tr_start);
-    uint64_t ancho = strtoull(aw,nullptr,10);
-    env->ReleaseStringUTFChars(startHex,sh); env->ReleaseStringUTFChars(anchoStr,aw);
-    if(ancho==0 || ancho>(1ULL<<40)) return env->NewStringUTF("Width must be between 1 and 2^40");
-    g_tr_width = ancho; g_tr_claimed.store(g_tr_reanudo_desde.exchange(0)); g_tr_done.store(g_tr_claimed.load());
-    g_tr_parar.store(false); g_tr_corriendo.store(true);
-    int n = hilos>0 ? (hilos<TR_MAX_HILOS?hilos:TR_MAX_HILOS) : 1;
-    for(int i=0;i<TR_MAX_HILOS;i++) g_tr_en_curso[i].store(TR_LIBRE);
-    std::thread([n]{
-        std::vector<std::thread> ts;
-        for(int i=0;i<n;i++) ts.emplace_back(tr_worker_fn, (void*)(intptr_t)i);
-        for(auto &t: ts) t.join();
-        // Completo = agotó el rango sin que se pidiera parar antes. Si se pidió parar, aunque el
-        // último lote reclamado llegara justo al final, se cuenta como parado: fue a propósito.
-        bool completo = !g_tr_parar.load() && g_tr_claimed.load() >= g_tr_width;
-        g_tr_corriendo.store(false);
-        add_log(completo ? "Taproot audit: finished (range scanned end to end)" : "Taproot audit: stopped");
-        avisar_tr_terminado(completo);
-    }).detach();
-    return env->NewStringUTF("");
-}
-extern "C" JNIEXPORT void JNICALL
-Java_com_hunter_btc_HunterEngine_taprootDetener(JNIEnv*, jobject){ g_tr_parar.store(true); }
-/* Por dónde seguir la próxima vez que se llame a taprootIniciar (0 = desde el principio). Hay que
-   llamarlo ANTES de taprootIniciar: éste lo lee y lo deja otra vez a 0, así que una reanudación es de
-   un solo uso y la siguiente, sin pedirlo, empieza de cero. */
-extern "C" JNIEXPORT void JNICALL
-Java_com_hunter_btc_HunterEngine_taprootFijarReanudo(JNIEnv*, jobject, jlong desde){
-    g_tr_reanudo_desde.store(desde>0?(uint64_t)desde:0);
-}
-extern "C" JNIEXPORT jboolean JNICALL
-Java_com_hunter_btc_HunterEngine_taprootCorriendo(JNIEnv*, jobject){ return g_tr_corriendo.load(); }
-/* Por dónde se puede reanudar sin saltarse nada: todo lo anterior está probado (ver g_tr_en_curso).
-   Válido también una vez parado el barrido. */
-extern "C" JNIEXPORT jlong JNICALL
-Java_com_hunter_btc_HunterEngine_taprootSeguro(JNIEnv*, jobject){
-    uint64_t m = g_tr_claimed.load();          /* PRIMERO lo repartido, luego los lotes en marcha */
-    for(int i=0;i<TR_MAX_HILOS;i++){ uint64_t v=g_tr_en_curso[i].load(); if(v<m) m=v; }
-    if(m > g_tr_width) m = g_tr_width;
-    return (jlong)m;
-}
-extern "C" JNIEXPORT jlong JNICALL
-Java_com_hunter_btc_HunterEngine_taprootHechas(JNIEnv*, jobject){ return (jlong)g_tr_done.load(); }
-extern "C" JNIEXPORT jlong JNICALL
-Java_com_hunter_btc_HunterEngine_taprootAncho(JNIEnv*, jobject){ return (jlong)g_tr_width; }
 
 
 /* ── Operaciones de curva para Kotlin (ver ec_ops.h) ───────────────────────────────────────────────
@@ -2685,31 +2341,6 @@ Java_com_hunter_btc_HunterEngine_ec(JNIEnv *env, jobject, jstring jop, jstring j
 }
 
 
-/* Pool: fija los canarios (h160 en hex separados por comas; "" los quita). Sólo con el motor parado. */
-extern "C" JNIEXPORT jboolean JNICALL
-Java_com_hunter_btc_HunterEngine_poolCanarios(JNIEnv *env, jobject, jstring jc){
-    if(g_running.load()) return JNI_FALSE;
-    const char *c=jc?env->GetStringUTFChars(jc,nullptr):nullptr; std::string s=c?c:""; if(c) env->ReleaseStringUTFChars(jc,c);
-    int n=0; std::vector<uint8_t> b;
-    for(auto &t: trocear(s,',')){
-        if(t.empty()) continue;
-        if(n>=MAX_CANARIOS || !de_hex(t,b) || b.size()!=20){ g_n_can.store(0); return JNI_FALSE; }
-        memcpy(g_can_h160[n],b.data(),20); memcpy(&g_can_pref[n],b.data(),4); n++;
-    }
-    { std::lock_guard<std::mutex> lk(g_can_mtx); g_can_hallados.clear(); }
-    g_n_can.store(n);
-    return JNI_TRUE;
-}
-/* Los canarios encontrados desde la última llamada: "h160:priv" separados por comas. */
-extern "C" JNIEXPORT jstring JNICALL
-Java_com_hunter_btc_HunterEngine_poolCanariosHallados(JNIEnv *env, jobject){
-    std::string r;
-    { std::lock_guard<std::mutex> lk(g_can_mtx);
-      for(size_t i=0;i<g_can_hallados.size();i++){ if(i) r+=","; r+=g_can_hallados[i]; }
-      for(auto &x: g_can_hallados) OPENSSL_cleanse(&x[0],x.size());
-      g_can_hallados.clear(); }
-    return env->NewStringUTF(r.c_str());
-}
 
 /* ── Escaneo de semilla débil DIRIGIDO POR DIRECCIÓN (semilla_dirigida.h) ──
  * No bloqueante: lanza un hilo, Kotlin consulta corriendo/hechas/total y recoge el resultado. */

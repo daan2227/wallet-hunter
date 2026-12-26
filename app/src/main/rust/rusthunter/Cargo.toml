@@ -19,6 +19,9 @@ ripemd = { version = "0.1", default-features = false }
 hmac = { version = "0.12", default-features = false }
 aes = { version = "0.8", default-features = false }
 getrandom = { version = "0.2" }
+# Índice de 9 bytes mapeado en memoria (no se copia el fichero) y afinidad de CPU.
+memmap2 = "0.9"
+libc = "0.2"
 
 [profile.release]
 opt-level = 3
