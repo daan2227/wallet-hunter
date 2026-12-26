@@ -28,6 +28,25 @@ fn bip39_semilla(frase: &[u8], pass: &[u8]) -> [u8; 64] {
     pbkdf2_sha512(frase, &salt, 2048)
 }
 
+/// Cuenta (#N, 0..99) de la frase; 0 si no la lleva.
+pub fn cuenta(frase: &str) -> u32 {
+    let b = frase.as_bytes();
+    if let Some(h) = b.iter().rposition(|&c| c == b'#') {
+        let d = b.len() - (h + 1);
+        if d >= 1 && d <= 2 {
+            let mut ok = true;
+            let mut c = 0u32;
+            for j in 0..d {
+                let ch = b[h + 1 + j];
+                if !ch.is_ascii_digit() { ok = false; break; }
+                c = c * 10 + (ch - b'0') as u32;
+            }
+            if ok && c <= 99 { return c; }
+        }
+    }
+    0
+}
+
 /// Semilla de 64 bytes de la frase que guarda la app (palabras[|passphrase][#cuenta]).
 pub fn semilla_de_frase(frase: &str) -> [u8; 64] {
     let b = sin_cuenta(frase.as_bytes());

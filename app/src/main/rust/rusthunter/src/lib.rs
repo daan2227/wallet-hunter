@@ -13,6 +13,7 @@ mod hashes;
 mod address;
 mod ec;
 mod bip32;
+mod hdwallet;
 mod bip39;
 mod sweep;
 mod warpwallet;
@@ -537,4 +538,68 @@ pub extern "system" fn Java_com_hunter_btc_HunterEngine_verificarMensaje(
         out.push('\n'); out.push_str(&address::p2wpkh(&h160, false));
     }
     ret(&env, &out)
+}
+
+// ── Cartera HD / xpub (EC puro) ───────────────────────────────────────────────
+#[no_mangle]
+pub extern "system" fn Java_com_hunter_btc_HunterEngine_exportarXpub(
+    mut env: JNIEnv, _c: JClass, jmn: JString, jpurpose: jint, jtestnet: jboolean,
+) -> jstring {
+    let mn = jstr(&mut env, &jmn);
+    ret(&env, &hdwallet::xpub_de_cuenta(&mn, jpurpose, jtestnet != 0))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_hunter_btc_HunterEngine_xpubDeRuta(
+    mut env: JNIEnv, _c: JClass, jmn: JString, jpath: JString, jtestnet: jboolean,
+) -> jstring {
+    let mn = jstr(&mut env, &jmn);
+    let path = jstr(&mut env, &jpath);
+    match ec::bip32_ruta(&path) {
+        Some(r) => ret(&env, &hdwallet::xpub_de_ruta(&mn, &r, jtestnet != 0)),
+        None => ret(&env, ""),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_hunter_btc_HunterEngine_infoDeRuta(
+    mut env: JNIEnv, _c: JClass, jmn: JString, jpath: JString, _jtestnet: jboolean,
+) -> jstring {
+    let mn = jstr(&mut env, &jmn);
+    let path = jstr(&mut env, &jpath);
+    ret(&env, &hdwallet::info_de_ruta(&mn, &path))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_hunter_btc_HunterEngine_xpubDirecciones(
+    mut env: JNIEnv, _c: JClass, jx: JString, jn: jint,
+) -> jstring {
+    let x = jstr(&mut env, &jx);
+    ret(&env, &hdwallet::xpub_direcciones(&x, jn))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_hunter_btc_HunterEngine_xpubPubkeys(
+    mut env: JNIEnv, _c: JClass, jx: JString, jn: jint,
+) -> jstring {
+    let x = jstr(&mut env, &jx);
+    ret(&env, &hdwallet::xpub_pubkeys(&x, jn))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_hunter_btc_HunterEngine_deriveWallet(
+    mut env: JNIEnv, _c: JClass, jmn: JString, jtestnet: jboolean,
+) -> jstring {
+    let mn = jstr(&mut env, &jmn);
+    if mn.is_empty() { return ret(&env, ""); }
+    ret(&env, &hdwallet::derive_wallet_json(&mn, jtestnet != 0))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_hunter_btc_HunterEngine_deriveAddresses(
+    mut env: JNIEnv, _c: JClass, jmn: JString,
+    purpose: jint, change: jint, from: jint, count: jint, jtestnet: jboolean,
+) -> jstring {
+    let mn = jstr(&mut env, &jmn);
+    ret(&env, &hdwallet::derive_addresses_json(&mn, purpose, change, from, count, jtestnet != 0))
 }

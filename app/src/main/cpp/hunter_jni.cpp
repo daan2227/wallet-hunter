@@ -85,7 +85,6 @@ static void install_crash_handlers() {
 #define MAX_ADDR      64
 #include "addr_encode.h"   /* b58enc, h160_to_addr, bech32, p2sh, p2tr */
 #include "wif_direcciones.h"   /* wif_decode y todas las direcciones de un WIF */
-#include "xpub_export.h"   /* xpub/ypub/zpub de la cuenta de una semilla */
 #include "taproot_audit.h"  /* auditoría de Taproot propias: fuerza bruta con el tweak de BIP341 */
 #include "frase_semilla.h"   /* semilla_de_frase: palabras o palabras|passphrase */
 #include "addr_decode.h"   /* destino -> scriptPubKey, estricto */
@@ -453,79 +452,6 @@ static int taproot_tweak_pubkey(secp256k1_context *ctx,
 
 
 
-/* Derive wallet: returns JSON string with 8 addresses */
-static std::string derive_wallet_json(const char *mnemonic, bool testnet=false){
-    /* Coin type 0' en mainnet, 1' en testnet. Ver la nota en h160_to_addr. */
-    const uint32_t COIN = 0x80000000u + (testnet?1u:0u);
-    secp256k1_context *ctx=secp256k1_context_create(SECP256K1_CONTEXT_SIGN);
-    uint8_t seed[64];
-    uint32_t cta=0;   /* cuenta de la frase: 0' si no tiene */
-    semilla_de_frase(mnemonic,strlen(mnemonic),seed,&cta);
-    HDKey master; derive_master(seed,&master);
-    std::string json="{";
-    /* BIP44: m/44'/0'/0'/0/0-2 */
-    HDKey h44,h44_0,h44_00,h44_ext;
-    derive_child(ctx,&master,0x80000000u+44,&h44);
-    derive_child(ctx,&h44,COIN,&h44_0);
-    derive_child(ctx,&h44_0,0x80000000u+cta,&h44_00);
-    derive_child(ctx,&h44_00,0,&h44_ext);
-    for(int i=0;i<3;i++){
-        HDKey leaf; derive_child(ctx,&h44_ext,i,&leaf);
-        uint8_t h160[20]; pk_to_h160(ctx,leaf.key,h160);
-        char addr[MAX_ADDR]={0}; h160_to_addr(h160,addr,testnet);
-        char key[32]; snprintf(key,32,"\"p2pkh_%d\"",i);
-        json+=key; json+=":\""; json+=addr; json+="\",";
-    }
-    /* BIP49: m/49'/0'/0'/0/0 */
-    HDKey h49,h49_0,h49_00,h49_ext,h49_leaf;
-    derive_child(ctx,&master,0x80000000u+49,&h49);
-    derive_child(ctx,&h49,COIN,&h49_0);
-    derive_child(ctx,&h49_0,0x80000000u+cta,&h49_00);
-    derive_child(ctx,&h49_00,0,&h49_ext);
-    derive_child(ctx,&h49_ext,0,&h49_leaf);
-    {uint8_t h160[20]; pk_to_h160(ctx,h49_leaf.key,h160);
-     char addr[MAX_ADDR]={0}; h160_to_p2sh(h160,addr,testnet);
-     json+="\"p2sh_0\":\""; json+=addr; json+="\",";}
-    /* BIP84: m/84'/0'/0'/0/0-1 */
-    HDKey h84,h84_0,h84_00,h84_ext;
-    derive_child(ctx,&master,0x80000000u+84,&h84);
-    derive_child(ctx,&h84,COIN,&h84_0);
-    derive_child(ctx,&h84_0,0x80000000u+cta,&h84_00);
-    derive_child(ctx,&h84_00,0,&h84_ext);
-    for(int i=0;i<2;i++){
-        HDKey leaf; derive_child(ctx,&h84_ext,i,&leaf);
-        uint8_t h160[20]; pk_to_h160(ctx,leaf.key,h160);
-        char addr[MAX_ADDR]={0}; h160_to_bech32(h160,addr,testnet);
-        char key[32]; snprintf(key,32,"\"p2wpkh_%d\"",i);
-        json+=key; json+=":\""; json+=addr; json+="\",";
-    }
-    /* BIP86: m/86'/0'/0'/0/0-1 P2TR */
-    HDKey h86,h86_0,h86_00,h86_ext;
-    derive_child(ctx,&master,0x80000000u+86,&h86);
-    derive_child(ctx,&h86,COIN,&h86_0);
-    derive_child(ctx,&h86_0,0x80000000u+cta,&h86_00);
-    derive_child(ctx,&h86_00,0,&h86_ext);
-    for(int i=0;i<2;i++){
-        HDKey leaf; derive_child(ctx,&h86_ext,i,&leaf);
-        uint8_t pub33[33]; get_pub33(ctx,leaf.key,pub33);
-        uint8_t xonly[32]; memcpy(xonly,pub33+1,32);
-        uint8_t tweaked[32];
-        if(taproot_tweak_pubkey(ctx,xonly,tweaked)){
-            char addr[MAX_ADDR]={0}; xonly_to_p2tr(tweaked,addr,testnet);
-            char key[32]; snprintf(key,32,"\"p2tr_%d\"",i);
-            // En C++ los literales adyacentes se concatenan: ":"" es ":" y
-            // "", es ",". Faltaban las comillas del valor, así que la entrada
-            // p2tr salía como  "p2tr_0":bc1p...,  y el objeto entero dejaba de
-            // ser JSON válido.
-            json+=key; json+=":\""; json+=addr; json+="\",";
-        }
-    }
-    /* Remove trailing comma */
-    if(json.back()==',') json.pop_back();
-    json+="}";
-    secp256k1_context_destroy(ctx);
-    return json;
-}
 
 /* === FAST RNG para puzzle mode ===
    Usa xorshift128+ por thread - sin malloc, sin syscall, sin BN
@@ -1532,82 +1458,8 @@ Java_com_hunter_btc_HunterEngine_getMatches(JNIEnv *env,jobject){
 
 /* Importa lo que se pega: WIF comprimida o sin comprimir, o 64 hex. Devuelve
 
-/* xpub/ypub/zpub de la cuenta 0 de la frase (propósito 44, 49, 84 o 86). Sólo
- * la pública: la semilla no sale. Cadena vacía si algo no vale. */
-extern "C" JNIEXPORT jstring JNICALL
-Java_com_hunter_btc_HunterEngine_exportarXpub(JNIEnv *env, jobject, jstring jmn, jint jpurpose, jboolean jtestnet) {
-    const char *m = env->GetStringUTFChars(jmn, nullptr);
-    std::string out;
-    if (m && (jpurpose == 44 || jpurpose == 49 || jpurpose == 84 || jpurpose == 86)) {
-        uint8_t seed[64] = {0};
-        uint32_t cta=0;
-        semilla_de_frase(m, strlen(m), seed, &cta);
-        out = xpub_de_cuenta(seed, jpurpose, jtestnet != JNI_FALSE, cta);
-        OPENSSL_cleanse(seed, sizeof seed);
-    }
-    if (m) env->ReleaseStringUTFChars(jmn, m);
-    return env->NewStringUTF(out.c_str());
-}
 
-/* "huella|xpub" del nodo de [jpath] ("m/48'/0'/0'/2'"), para dar la clave de esta cartera a una
- * multifirma. Sólo la pública sale del motor. */
-extern "C" JNIEXPORT jstring JNICALL
-Java_com_hunter_btc_HunterEngine_xpubDeRuta(JNIEnv *env, jobject, jstring jmn, jstring jpath, jboolean jtestnet) {
-    const char *m = env->GetStringUTFChars(jmn, nullptr);
-    const char *p = env->GetStringUTFChars(jpath, nullptr);
-    std::string out;
-    if (m && p) {
-        std::vector<uint32_t> ruta; std::string s(p); bool ok = s.rfind("m/", 0) == 0;
-        if (ok) { std::string t; s = s.substr(2) + "/";
-            for (char c : s) { if (c == '/') { if (t.empty() || t.size() > 11) { ok = false; break; }
-                bool h = t.back() == '\'' || t.back() == 'h'; if (h) t.pop_back();
-                char *e = nullptr; unsigned long v = strtoul(t.c_str(), &e, 10);
-                if (*e || v >= 0x80000000UL) { ok = false; break; }
-                ruta.push_back((uint32_t)v + (h ? 0x80000000u : 0)); t.clear(); } else t += c; } }
-        if (ok && !ruta.empty()) {
-            uint8_t seed[64] = {0}; uint32_t cta = 0;
-            semilla_de_frase(m, strlen(m), seed, &cta);
-            out = xpub_de_ruta(seed, ruta.data(), (int)ruta.size(), jtestnet != JNI_FALSE);
-            OPENSSL_cleanse(seed, sizeof seed);
-        }
-    }
-    if (m) env->ReleaseStringUTFChars(jmn, m);
-    if (p) env->ReleaseStringUTFChars(jpath, p);
-    return env->NewStringUTF(out.c_str());
-}
 
-/* Para una PSBT: la clave pública de una ruta de la frase y la huella del maestro
- * (los 4 primeros bytes del hash160 de la clave maestra), como "pub33hex|fp8hex".
- * Así un firmador externo reconoce sus entradas por la derivación BIP32. Vacío si
- * la ruta no vale. La frase no sale del motor. */
-extern "C" JNIEXPORT jstring JNICALL
-Java_com_hunter_btc_HunterEngine_infoDeRuta(JNIEnv *env, jobject, jstring jmn, jstring jpath, jboolean jtestnet) {
-    (void)jtestnet;   /* la red no cambia la clave: sólo la ruta, que ya lleva el coin type */
-    const char *m = env->GetStringUTFChars(jmn, nullptr);
-    const char *p = env->GetStringUTFChars(jpath, nullptr);
-    std::string out;
-    if (m && p) {
-        uint8_t seed[64] = {0};
-        semilla_de_frase(m, strlen(m), seed);
-        secp256k1_context *ctx = secp256k1_context_create(SECP256K1_CONTEXT_SIGN);
-        HDKey master; derive_master(seed, &master);
-        uint8_t pubm[33]; get_pub33(ctx, master.key, pubm);
-        uint8_t h160[20]; wif_hash160(pubm, 33, h160);
-        HDKey hd; memset(&hd, 0, sizeof hd);
-        if (derive_path(ctx, seed, p, &hd)) {
-            uint8_t pub[33]; get_pub33(ctx, hd.key, pub);
-            auto hx=[](const uint8_t *b, int n){ std::string r; char t[3]; for(int i=0;i<n;i++){ snprintf(t,3,"%02x",b[i]); r+=t; } return r; };
-            out = hx(pub, 33) + "|" + hx(h160, 4);
-        }
-        OPENSSL_cleanse(seed, sizeof seed);
-        OPENSSL_cleanse(&master, sizeof master);
-        OPENSSL_cleanse(&hd, sizeof hd);
-        secp256k1_context_destroy(ctx);
-    }
-    if (m) env->ReleaseStringUTFChars(jmn, m);
-    if (p) env->ReleaseStringUTFChars(jpath, p);
-    return env->NewStringUTF(out.c_str());
-}
 
 /* De una clave privada en hexadecimal, su WIF y su direccion.
 
@@ -1844,110 +1696,8 @@ Java_com_hunter_btc_HunterEngine_bip38GenerarCifrada(JNIEnv *env,jobject,jstring
 
 
 
-/* Derivación pública no endurecida (CKDpub): hijo i de un nodo (pub, chain). */
-static bool ckd_pub(secp256k1_context *ctx, const secp256k1_pubkey *par,
-                    const uint8_t parChain[32], uint32_t i,
-                    secp256k1_pubkey *out, uint8_t outChain[32]){
-    uint8_t comp[33]; size_t l=33;
-    secp256k1_ec_pubkey_serialize(ctx,comp,&l,par,SECP256K1_EC_COMPRESSED);
-    uint8_t data[37]; memcpy(data,comp,33);
-    data[33]=(uint8_t)((i>>24)&0xff); data[34]=(uint8_t)((i>>16)&0xff);
-    data[35]=(uint8_t)((i>>8)&0xff);  data[36]=(uint8_t)(i&0xff);
-    uint8_t I[64]; hmac_sha512(parChain,32,data,37,I);
-    *out=*par;
-    if(!secp256k1_ec_pubkey_tweak_add(ctx,out,I)) return false;   // + IL·G
-    memcpy(outChain,I+32,32);
-    return true;
-}
 
-/* Primeras [n] direcciones de recepción (m/0/i) de un xpub/ypub/zpub. El tipo
- * de dirección sale de la versión del extended key. Líneas "i=direccion". */
-JNIEXPORT jstring JNICALL
-Java_com_hunter_btc_HunterEngine_xpubDirecciones(JNIEnv *env,jobject,jstring jx,jint jn){
-    const char *xp=env->GetStringUTFChars(jx,nullptr); std::string x=xp?xp:""; if(xp) env->ReleaseStringUTFChars(jx,xp);
-    int n=jn; if(n<1)n=1; if(n>50)n=50;
-    // base58 → bytes
-    BIGNUM *bn=BN_new(),*t=BN_new(),*b=BN_new(); BN_CTX *bc=BN_CTX_new(); BN_zero(bn); BN_set_word(b,58);
-    bool okb=true;
-    for(char ch: x){ const char *p=strchr(B58A,ch); if(!p){okb=false;break;} BN_mul(bn,bn,b,bc); BN_set_word(t,(unsigned long)(p-B58A)); BN_add(bn,bn,t); }
-    std::string res="";
-    if(okb && BN_num_bytes(bn)==82){
-        uint8_t raw[82]; BN_bn2binpad(bn,raw,82);
-        uint8_t h1[32],h2[32]; SHA256(raw,78,h1); SHA256(h1,32,h2);
-        if(memcmp(h2,raw+78,4)==0){
-            uint32_t ver=((uint32_t)raw[0]<<24)|((uint32_t)raw[1]<<16)|((uint32_t)raw[2]<<8)|raw[3];
-            // xpub/ypub/zpub (mainnet) y tpub/upub/vpub (testnet): antes todo lo que no era y/zpub salía como una
-            // xpub de mainnet, y un vpub daba direcciones 1... en vez de tb1q...
-            bool tn=false; int tipo=0;
-            switch(ver){
-                case 0x049d7cb2u: tipo=1; break;                  // ypub
-                case 0x04b24746u: tipo=2; break;                  // zpub
-                case 0x043587cfu: tn=true; break;                 // tpub
-                case 0x044a5262u: tn=true; tipo=1; break;         // upub
-                case 0x045f1cf6u: tn=true; tipo=2; break;         // vpub
-                default: break;
-            }
-            const uint8_t *chain=raw+13; const uint8_t *key=raw+45;
-            secp256k1_context *ctx=secp256k1_context_create(SECP256K1_CONTEXT_VERIFY);
-            secp256k1_pubkey acct;
-            if(secp256k1_ec_pubkey_parse(ctx,&acct,key,33)){
-                secp256k1_pubkey ext; uint8_t extChain[32];
-                if(ckd_pub(ctx,&acct,chain,0,&ext,extChain)){   // cadena externa /0
-                    for(int i=0;i<n;i++){
-                        secp256k1_pubkey child; uint8_t cch[32];
-                        if(!ckd_pub(ctx,&ext,extChain,(uint32_t)i,&child,cch)) break;
-                        uint8_t c33[33]; size_t cl=33; secp256k1_ec_pubkey_serialize(ctx,c33,&cl,&child,SECP256K1_EC_COMPRESSED);
-                        uint8_t sha[32],h160[20]; SHA256(c33,33,sha); RIPEMD160(sha,32,h160);
-                        char a[MAX_ADDR]={0};
-                        if(tipo==2) h160_to_bech32(h160,a,tn); else if(tipo==1) h160_to_p2sh(h160,a,tn); else h160_to_addr(h160,a,tn);
-                        char pre[8]; snprintf(pre,8,"%d=",i); res+=pre; res+=a; res+="\n";
-                    }
-                }
-            }
-            secp256k1_context_destroy(ctx);
-        }
-    }
-    BN_free(bn);BN_free(t);BN_free(b);BN_CTX_free(bc);
-    return env->NewStringUTF(res.c_str());
-}
 
-/* Claves PÚBLICAS hijas de un xpub (cadenas /0/i y /1/i), comprimidas. Para
- * auditar un monedero sin esperar a que las direcciones gasten. Líneas
- * "c/i=pubhex". */
-JNIEXPORT jstring JNICALL
-Java_com_hunter_btc_HunterEngine_xpubPubkeys(JNIEnv *env,jobject,jstring jx,jint jn){
-    const char *xp=env->GetStringUTFChars(jx,nullptr); std::string x=xp?xp:""; if(xp) env->ReleaseStringUTFChars(jx,xp);
-    int n=jn; if(n<1)n=1; if(n>500)n=500;
-    BIGNUM *bn=BN_new(),*t=BN_new(),*b=BN_new(); BN_CTX *bc=BN_CTX_new(); BN_zero(bn); BN_set_word(b,58);
-    bool okb=true; for(char ch: x){ const char *p=strchr(B58A,ch); if(!p){okb=false;break;} BN_mul(bn,bn,b,bc); BN_set_word(t,(unsigned long)(p-B58A)); BN_add(bn,bn,t); }
-    std::string res="";
-    if(okb && BN_num_bytes(bn)==82){
-        uint8_t raw[82]; BN_bn2binpad(bn,raw,82);
-        uint8_t h1[32],h2[32]; SHA256(raw,78,h1); SHA256(h1,32,h2);
-        if(memcmp(h2,raw+78,4)==0){
-            const uint8_t *chain=raw+13; const uint8_t *key=raw+45;
-            secp256k1_context *ctx=secp256k1_context_create(SECP256K1_CONTEXT_VERIFY);
-            secp256k1_pubkey acct;
-            if(secp256k1_ec_pubkey_parse(ctx,&acct,key,33)){
-                for(int c=0;c<2;c++){   // 0 = recepción, 1 = cambio
-                    secp256k1_pubkey node; uint8_t nch[32];
-                    if(!ckd_pub(ctx,&acct,chain,(uint32_t)c,&node,nch)) continue;
-                    for(int i=0;i<n;i++){
-                        secp256k1_pubkey child; uint8_t cch[32];
-                        if(!ckd_pub(ctx,&node,nch,(uint32_t)i,&child,cch)) break;
-                        uint8_t c33[33]; size_t cl=33; secp256k1_ec_pubkey_serialize(ctx,c33,&cl,&child,SECP256K1_EC_COMPRESSED);
-                        char pre[12]; snprintf(pre,12,"%d/%d=",c,i); res+=pre;
-                        for(int k=0;k<33;k++){ char hh[3]; snprintf(hh,3,"%02x",c33[k]); res+=hh; }
-                        res+="\n";
-                    }
-                }
-            }
-            secp256k1_context_destroy(ctx);
-        }
-    }
-    BN_free(bn);BN_free(t);BN_free(b);BN_CTX_free(bc);
-    return env->NewStringUTF(res.c_str());
-}
 
 JNIEXPORT void JNICALL
 Java_com_hunter_btc_HunterEngine_setTarget(JNIEnv *env,jobject,jstring addr){
@@ -1976,89 +1726,7 @@ Java_com_hunter_btc_HunterEngine_hasTarget(JNIEnv *,jobject){
     return (jboolean)(g_has_target==1);
 }
 
-/*
- * Deriva un tramo de direcciones de una rama cualquiera.
- *
- * derive_wallet_json() sólo emitía los índices 0..2 de la rama de recepción, así
- * que la app no podía ni buscar fondos más allá del índice 0 al restaurar una
- * seed, ni elegir una dirección de cambio sin estrenar. Esto expone la
- * derivación completa: propósito (44/49/84/86), rama (0 recepción, 1 cambio),
- * índice inicial y cuántas.
- *
- * Devuelve [{"i":n,"addr":"..."},...]; "[]" si los parámetros no valen.
- */
-extern "C" JNIEXPORT jstring JNICALL
-Java_com_hunter_btc_HunterEngine_deriveAddresses(JNIEnv *env, jobject, jstring jmn,
-                                                 jint purpose, jint change,
-                                                 jint from, jint count,
-                                                 jboolean jtestnet){
-    const bool testnet = (jtestnet==JNI_TRUE);
-    /* from+count no puede pasar de 2^31-1: más allá, el índice se vuelve hardened al pasar a uint32 (y from+i
-     * desbordaba un int con signo). */
-    if(count<=0||count>200||from<0||from>2147483647-count||change<0||change>1) return env->NewStringUTF("[]");
-    if(purpose!=44&&purpose!=49&&purpose!=84&&purpose!=86) return env->NewStringUTF("[]");
-    const char *mn=env->GetStringUTFChars(jmn,nullptr);
-    if(!mn||!mn[0]){ if(mn)env->ReleaseStringUTFChars(jmn,mn); return env->NewStringUTF("[]"); }
 
-    uint8_t seed[64];
-    uint32_t cta=0;
-    semilla_de_frase(mn,strlen(mn),seed,&cta);
-    env->ReleaseStringUTFChars(jmn,mn);
-
-    secp256k1_context *ctx=secp256k1_context_create(SECP256K1_CONTEXT_SIGN);
-    HDKey master; { uint8_t s2[64]; memcpy(s2,seed,64); derive_master(s2,&master); OPENSSL_cleanse(s2,sizeof s2); }
-    HDKey a,b,c,branch;
-    LimpiaT<uint8_t[64]> lseed{&seed};
-    LimpiaT<HDKey> lm{&master}, la{&a}, lb{&b}, lc{&c}, lbr{&branch};
-    derive_child(ctx,&master,0x80000000u+(uint32_t)purpose,&a);
-    /* Coin type: 0' en mainnet, 1' en testnet (SLIP-44). No es cosmetico: son
-       ramas distintas del arbol, con claves distintas. Derivar en 0' y luego
-       pintar la direccion con el prefijo de testnet daria una direccion que no
-       corresponde a ninguna cartera de pruebas de ningun otro programa. */
-    derive_child(ctx,&a,0x80000000u+(testnet?1u:0u),&b);
-    derive_child(ctx,&b,0x80000000u+cta,&c);
-    derive_child(ctx,&c,(uint32_t)change,&branch);
-
-    std::string json="[";
-    for(int i=0;i<count;i++){
-        HDKey leaf; derive_child(ctx,&branch,(uint32_t)(from+i),&leaf);
-        LimpiaT<HDKey> lleaf{&leaf};
-        char addr[MAX_ADDR]={0};
-        if(purpose==86){
-            secp256k1_keypair kp; secp256k1_xonly_pubkey xo; int par=0;
-            uint8_t internal[32], tweaked[32];
-            if(!secp256k1_keypair_create(ctx,&kp,leaf.key) ||
-               !secp256k1_keypair_xonly_pub(ctx,&xo,&par,&kp)) continue;
-            secp256k1_xonly_pubkey_serialize(ctx,internal,&xo);
-            if(!taproot_tweak_pubkey(ctx,internal,tweaked)) continue;
-            xonly_to_p2tr(tweaked,addr,testnet);
-        } else {
-            uint8_t h160[20]; pk_to_h160(ctx,leaf.key,h160);
-            if(purpose==44)      h160_to_addr(h160,addr,testnet);
-            else if(purpose==49) h160_to_p2sh(h160,addr,testnet);
-            else                 h160_to_bech32(h160,addr,testnet);
-        }
-        if(!addr[0]) continue;
-        if(json.size()>1) json+=",";
-        json+="{\"i\":"; json+=std::to_string(from+i);
-        json+=",\"addr\":\""; json+=addr; json+="\"}";
-    }
-    json+="]";
-    secp256k1_context_destroy(ctx);
-    return env->NewStringUTF(json.c_str());
-}
-
-extern "C" JNIEXPORT jstring JNICALL
-Java_com_hunter_btc_HunterEngine_deriveWallet(JNIEnv *env, jobject, jstring jmn,
-                                              jboolean jtestnet){
-    /* Sin comprobar null: con poca memoria GetStringUTFChars devuelve NULL y se
-       derivaba de un puntero nulo. */
-    const char *mn=jmn?env->GetStringUTFChars(jmn,nullptr):nullptr;
-    if(!mn) return env->NewStringUTF("");
-    std::string result=derive_wallet_json(mn,jtestnet==JNI_TRUE);
-    env->ReleaseStringUTFChars(jmn,mn);
-    return env->NewStringUTF(result.c_str());
-}
 
 /* =========================================================
    Build + Sign raw Bitcoin transaction
