@@ -22,6 +22,23 @@ pub fn hash160(d: &[u8]) -> [u8; 20] {
     h.finalize().into()
 }
 
+use hmac::{Hmac, Mac};
+use sha2::Sha512;
+
+/// HMAC-SHA512 (BIP32).
+pub fn hmac_sha512(key: &[u8], msg: &[u8]) -> [u8; 64] {
+    let mut m = <Hmac<Sha512>>::new_from_slice(key).expect("hmac key");
+    m.update(msg);
+    m.finalize().into_bytes().into()
+}
+
+/// PBKDF2-HMAC-SHA512, 64 bytes (BIP39).
+pub fn pbkdf2_sha512(pw: &[u8], salt: &[u8], rounds: u32) -> [u8; 64] {
+    let mut out = [0u8; 64];
+    pbkdf2::pbkdf2_hmac::<Sha512>(pw, salt, rounds, &mut out);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

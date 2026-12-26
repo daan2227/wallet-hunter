@@ -12,6 +12,8 @@ mod encoding;
 mod hashes;
 mod address;
 mod ec;
+mod bip32;
+mod bip39;
 mod sweep;
 mod warpwallet;
 mod weak;
@@ -405,4 +407,20 @@ pub extern "system" fn Java_com_hunter_btc_HunterEngine_importarClave(
             else { hashes::hash160(&ec::group::sin_comprimir(&p).unwrap()) };
     let addr = address::p2pkh(&h, testnet);
     ret(&env, &format!("{wif}|{addr}|{}", if comp { 1 } else { 0 }))
+}
+
+// ── Derivación HD: ruta BIP32 desde la frase (EC puro) ────────────────────────
+/// mnemonic + ruta BIP32 → privada hex (64), o "" si la ruta no da una clave válida.
+#[no_mangle]
+pub extern "system" fn Java_com_hunter_btc_HunterEngine_deriveRuta(
+    mut env: JNIEnv, _c: JClass, jm: JString, jp: JString,
+) -> jstring {
+    let m = jstr(&mut env, &jm);
+    let path = jstr(&mut env, &jp);
+    if m.is_empty() || path.is_empty() { return ret(&env, ""); }
+    let seed = bip39::semilla_de_frase(&m);
+    match bip32::derive_path(&seed, &path) {
+        Some(k) if ec::scalar::seckey_valida(&k) => ret(&env, &a_hex(&k)),
+        _ => ret(&env, ""),
+    }
 }

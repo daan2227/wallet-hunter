@@ -35,6 +35,39 @@ pub fn seckey_valida(k_be: &[u8; 32]) -> bool {
     !(k[0] | k[1] | k[2] | k[3] == 0) && cmp(&k, &N) < 0
 }
 
+fn a_be32(a: &Fe) -> [u8; 32] {
+    let mut b = [0u8; 32];
+    for i in 0..4 { let w = a[3 - i]; for j in 0..8 { b[i * 8 + j] = (w >> (56 - j * 8)) as u8; } }
+    b
+}
+
+/// Tweak de BIP32: clave hija = (padre + IL) mod n. Si IL>=n o el resultado es 0,
+/// libsecp256k1 falla y el C++ deja la clave del padre sin cambiar: se replica.
+pub fn ckd_tweak(padre_be: &[u8; 32], il_be: &[u8]) -> [u8; 32] {
+    let il = de_be32(il_be);
+    if cmp(&il, &N) >= 0 { return *padre_be; }           // IL>=n: libsecp falla
+    let p = de_be32(padre_be);
+    // suma de 256 bits con posible acarreo (padre<n, il<n => suma<2n)
+    let mut s = [0u64; 4];
+    let mut carry: u128 = 0;
+    for i in 0..4 {
+        let t = p[i] as u128 + il[i] as u128 + carry;
+        s[i] = t as u64;
+        carry = t >> 64;
+    }
+    // reducir mod n: si hubo acarreo o s>=n, restar n una vez
+    if carry != 0 || cmp(&s, &N) >= 0 {
+        let mut borrow: u64 = 0;
+        for i in 0..4 {
+            let d = (s[i] as u128).wrapping_sub(N[i] as u128).wrapping_sub(borrow as u128);
+            s[i] = d as u64;
+            borrow = ((d >> 127) & 1) as u64;
+        }
+    }
+    if s[0] | s[1] | s[2] | s[3] == 0 { return *padre_be; } // resultado 0: libsecp falla
+    a_be32(&s)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

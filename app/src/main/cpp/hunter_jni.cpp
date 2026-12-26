@@ -1641,27 +1641,6 @@ Java_com_hunter_btc_HunterEngine_firmarHash(JNIEnv *env,jobject,jstring jpriv,js
     return env->NewStringUTF(out.c_str());
 }
 
-/* Deriva la privada de una ruta BIP32 concreta desde una frase semilla.
- * Devuelve la privada en 64 hex, o "" si la ruta no da una clave válida. */
-JNIEXPORT jstring JNICALL
-Java_com_hunter_btc_HunterEngine_deriveRuta(JNIEnv *env,jobject,jstring jm,jstring jp){
-    const char *mn=env->GetStringUTFChars(jm,nullptr); std::string m=mn?mn:""; if(mn) env->ReleaseStringUTFChars(jm,mn);
-    const char *pp=env->GetStringUTFChars(jp,nullptr); std::string path=pp?pp:""; if(pp) env->ReleaseStringUTFChars(jp,pp);
-    LimpiaCadena lm{&m};
-    if(m.empty()||path.empty()) return env->NewStringUTF("");
-    uint8_t seed[64]; semilla_de_frase(m.c_str(),m.size(),seed);
-    secp256k1_context *ctx=secp256k1_context_create(SECP256K1_CONTEXT_SIGN);
-    HDKey hd; memset(&hd,0,sizeof(hd));
-    derive_path(ctx,seed,path.c_str(),&hd);   /* ruta inválida: hd a cero y out vacío */
-    std::string out="";
-    if(secp256k1_ec_seckey_verify(ctx,hd.key)){
-        char hx[65]; for(int i=0;i<32;i++) snprintf(hx+i*2,3,"%02x",hd.key[i]); out=hx;
-        OPENSSL_cleanse(hx,sizeof hx);
-    }
-    secp256k1_context_destroy(ctx);
-    OPENSSL_cleanse(seed,sizeof seed); OPENSSL_cleanse(&hd,sizeof hd);
-    return env->NewStringUTF(out.c_str());
-}
 
 /* ── BIP38: clave privada cifrada con contraseña (no multiplicada por EC) ──
  * scrypt estándar (EVP_PBE_scrypt) + AES-256-ECB, para que las "6P..." sean
