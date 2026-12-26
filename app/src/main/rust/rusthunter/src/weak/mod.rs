@@ -6,3 +6,4 @@ pub mod glibc;
 pub mod javarand;
 pub mod entdebil;
 pub mod phpmt;
+pub mod milksad;

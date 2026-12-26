@@ -177,3 +177,49 @@ pub extern "system" fn Java_com_hunter_btc_HunterEngine_warpwallet(
         None => ret(&env, ""),   // sin memoria para scrypt (como el C++)
     }
 }
+
+// ── Grupo Milk Sad / Trust Wallet / Trust iOS (comparten el mismo estado MS) ──
+static MS: Sweep = Sweep::new();
+
+fn lanzar_ms<G>(env: &JNIEnv, ent: Option<Vec<u8>>, jini: jlong, jfin: jlong, jhilos: jint, gen: G) -> jstring
+where G: Fn(u64, &mut [u8]) + Sync + Send + 'static {
+    if MS.corriendo() { return ret(env, "already running"); }
+    let ent = match ent { Some(v) => v, None => return ret(env, "entropy must be 16/24/32 bytes") };
+    let ini = jini as u64;
+    let mut fin = jfin as u64;
+    if fin > 0x1_0000_0000 { fin = 0x1_0000_0000; }
+    if ini >= fin { return ret(env, "empty range"); }
+    sweep::lanzar(&MS, ent, ini, fin, jhilos as i32, gen);
+    ret(env, "")
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_hunter_btc_HunterEngine_milksadBuscar(
+    mut env: JNIEnv, _c: JClass, jent: JString, jini: jlong, jfin: jlong, jhilos: jint,
+) -> jstring {
+    let ent = leer_hex(&mut env, &jent);
+    lanzar_ms(&env, ent, jini, jfin, jhilos, |s, buf| weak::milksad::entropia_rapida(s as u32, buf, 0))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_hunter_btc_HunterEngine_trustBuscar(
+    mut env: JNIEnv, _c: JClass, jent: JString, jini: jlong, jfin: jlong, jhilos: jint,
+) -> jstring {
+    let ent = leer_hex(&mut env, &jent);
+    lanzar_ms(&env, ent, jini, jfin, jhilos, |s, buf| weak::milksad::entropia_rapida(s as u32, buf, 1))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_hunter_btc_HunterEngine_iosBuscar(
+    mut env: JNIEnv, _c: JClass, jent: JString, jini: jlong, jfin: jlong, jhilos: jint, jvar: jint,
+) -> jstring {
+    let ent = leer_hex(&mut env, &jent);
+    let var = jvar as i32;
+    lanzar_ms(&env, ent, jini, jfin, jhilos, move |s, buf| weak::milksad::entropia_ios(s as u32, buf, var))
+}
+estado_jni!(MS,
+    Java_com_hunter_btc_HunterEngine_milksadDetener,
+    Java_com_hunter_btc_HunterEngine_milksadCorriendo,
+    Java_com_hunter_btc_HunterEngine_milksadHechas,
+    Java_com_hunter_btc_HunterEngine_milksadTotal,
+    Java_com_hunter_btc_HunterEngine_milksadResultado);
