@@ -56,11 +56,99 @@ pub fn sign_taproot_keypath(d_be: &[u8; 32], msg: &[u8; 32]) -> Option<([u8; 64]
     Some((sig, output_x))
 }
 
+/// Firma Schnorr BIP340 PLANA (sin tweak de Taproot) de `msg` (32) con la
+/// privada `d_be` y `aux` (32). Clave pública = x-only de d·G. Para Nostr
+/// (NIP-01) y cualquier firma BIP340 directa. None si la clave no es válida.
+pub fn sign_bip340(d_be: &[u8; 32], msg: &[u8; 32], aux: &[u8; 32]) -> Option<[u8; 64]> {
+    if !scalar::seckey_valida(d_be) { return None; }
+    let d = scalar::de_be32(d_be);
+    let p = group::mul_g_be(d_be);
+    let (px, py) = group::a_afin(&p)?;
+    let d1 = if impar(&py) { scalar::sub_mod(&ZERO, &d) } else { d };
+    let d1_be = scalar::a_be32(&d1);
+    let px_be = field::a_be32(&px);
+    let t_aux = tagged_hash(b"BIP0340/aux", aux);
+    let mut tt = [0u8; 32];
+    for i in 0..32 { tt[i] = d1_be[i] ^ t_aux[i]; }
+    let mut nb = Vec::with_capacity(96);
+    nb.extend_from_slice(&tt);
+    nb.extend_from_slice(&px_be);
+    nb.extend_from_slice(msg);
+    let (k0, _) = scalar::reduce_be(&tagged_hash(b"BIP0340/nonce", &nb));
+    if scalar::es_cero(&k0) { return None; }
+    let r = group::mul_g_be(&scalar::a_be32(&k0));
+    let (rx, ry) = group::a_afin(&r)?;
+    let k = if impar(&ry) { scalar::sub_mod(&ZERO, &k0) } else { k0 };
+    let rx_be = field::a_be32(&rx);
+    let mut eb = Vec::with_capacity(96);
+    eb.extend_from_slice(&rx_be);
+    eb.extend_from_slice(&px_be);
+    eb.extend_from_slice(msg);
+    let (e, _) = scalar::reduce_be(&tagged_hash(b"BIP0340/challenge", &eb));
+    let s = scalar::add_mod(&k, &scalar::mul_mod(&e, &d1));
+    let mut sig = [0u8; 64];
+    sig[..32].copy_from_slice(&rx_be);
+    sig[32..].copy_from_slice(&scalar::a_be32(&s));
+    Some(sig)
+}
+
+/// Verifica una firma BIP340 `sig` (64) de `msg` (32) por la x-only `px` (32).
+pub fn verify_bip340(sig: &[u8; 64], msg: &[u8; 32], px: &[u8; 32]) -> bool {
+    let p = match group::lift_x_par(px) {
+        Some(p) => p,
+        None => return false,
+    };
+    // r < p (campo) y s < n (orden).
+    let r_fe = field::de_be32(&sig[0..32]);
+    if field::cmp(&r_fe, &field::FP) >= 0 { return false; }
+    let s_fe = field::de_be32(&sig[32..64]);
+    if field::cmp(&s_fe, &scalar::N) >= 0 { return false; }
+    let mut eb = Vec::with_capacity(96);
+    eb.extend_from_slice(&sig[0..32]);
+    eb.extend_from_slice(px);
+    eb.extend_from_slice(msg);
+    let (e, _) = scalar::reduce_be(&tagged_hash(b"BIP0340/challenge", &eb));
+    // R = s·G - e·P
+    let mut s_be = [0u8; 32];
+    s_be.copy_from_slice(&sig[32..64]);
+    let sg = group::mul_g_be(&s_be);
+    let nege = scalar::sub_mod(&ZERO, &e);
+    let ep = group::mul_afin_be(&scalar::a_be32(&nege), &p);
+    let big_r = match group::a_afin(&ep) {
+        Some((epx, epy)) => group::sumar_afin(&sg, &epx, &epy),
+        None => return false, // e·P = infinito
+    };
+    if big_r.es_infinito() { return false; }
+    let (rx, ry) = match group::a_afin(&big_r) {
+        Some(v) => v,
+        None => return false,
+    };
+    if impar(&ry) { return false; }
+    field::a_be32(&rx) == sig[0..32]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     fn hx(s: &str) -> [u8; 32] { let mut b = [0u8; 32]; for i in 0..32 { b[i] = u8::from_str_radix(&s[i*2..i*2+2], 16).unwrap(); } b }
     fn hexs(b: &[u8]) -> String { let mut s = String::new(); for x in b { s.push_str(&format!("{x:02x}")); } s }
+
+    #[test]
+    fn bip340_vector0() {
+        // Vector 0 oficial de BIP340.
+        let d = hx("0000000000000000000000000000000000000000000000000000000000000003");
+        let msg = hx("0000000000000000000000000000000000000000000000000000000000000000");
+        let aux = hx("0000000000000000000000000000000000000000000000000000000000000000");
+        let sig = sign_bip340(&d, &msg, &aux).unwrap();
+        assert_eq!(hexs(&sig),
+            "e907831f80848d1069a5371b402410364bdf1c5f8307b0084c55f1ce2dca821525f66a4a85ea8b71e482a74f382d2ce5ebeee8fdb2172f477df4900d310536c0");
+        let px = hx("f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9");
+        assert!(verify_bip340(&sig, &msg, &px));
+        // una firma manipulada no verifica
+        let mut mala = sig;
+        mala[63] ^= 1;
+        assert!(!verify_bip340(&mala, &msg, &px));
+    }
 
     #[test]
     fn keypath_contra_libsecp() {

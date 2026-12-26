@@ -20,6 +20,7 @@ mod motor;
 mod semdir;
 mod vanity;
 mod bsgs;
+mod ecops;
 mod bip39_words;
 mod bip39;
 mod sweep;

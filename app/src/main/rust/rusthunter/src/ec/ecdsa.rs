@@ -131,6 +131,97 @@ pub fn compacta(r: &Fe, s: &Fe) -> [u8; 64] {
     out
 }
 
+/// Parsea un entero DER estricto desde `d[pos..]`: 0x02, longitud corta, sin
+/// ceros de relleno indebidos ni byte de signo negativo, 1..=33 bytes y el de
+/// 33 sólo con 0x00 inicial. Devuelve (valor big-endian a 32, nueva posición).
+fn der_leer_int(d: &[u8], pos: usize) -> Option<([u8; 32], usize)> {
+    if pos + 2 > d.len() || d[pos] != 0x02 {
+        return None;
+    }
+    let len = d[pos + 1] as usize;
+    if len == 0 || len > 33 || pos + 2 + len > d.len() {
+        return None;
+    }
+    let v = &d[pos + 2..pos + 2 + len];
+    if v[0] & 0x80 != 0 {
+        return None; // negativo: no permitido
+    }
+    if v[0] == 0x00 && len > 1 && v[1] & 0x80 == 0 {
+        return None; // relleno de cero indebido
+    }
+    // quita el posible 0x00 de signo y alinea a la derecha en 32 bytes.
+    let mut vv = v;
+    if vv[0] == 0x00 && vv.len() > 1 {
+        vv = &vv[1..];
+    }
+    if vv.len() > 32 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    out[32 - vv.len()..].copy_from_slice(vv);
+    Some((out, pos + 2 + len))
+}
+
+/// Parsea una firma DER ESTRICTA (como secp256k1_ecdsa_signature_parse_der):
+/// 0x30, longitud corta que cuadra con el total, y dos enteros DER. Devuelve
+/// (r_be, s_be) sin reducir. None si el formato no es estricto.
+pub fn parse_der(der_bytes: &[u8]) -> Option<([u8; 32], [u8; 32])> {
+    if der_bytes.len() < 2 || der_bytes[0] != 0x30 {
+        return None;
+    }
+    let total = der_bytes[1] as usize;
+    if total + 2 != der_bytes.len() {
+        return None; // longitud larga o sobrante: no estricto
+    }
+    let (r, p1) = der_leer_int(der_bytes, 2)?;
+    let (s, p2) = der_leer_int(der_bytes, p1)?;
+    if p2 != der_bytes.len() {
+        return None;
+    }
+    Some((r, s))
+}
+
+/// Verifica ECDSA de `z` (32) por la pública `p` con la firma (r,s) en bytes
+/// big-endian. Exige, como secp256k1_ecdsa_verify: 0 < r,s < n y S baja
+/// (s <= n/2). Devuelve false si algo no cuadra.
+pub fn verify(r_be: &[u8; 32], s_be: &[u8; 32], p: &group::Jp, z_be: &[u8; 32]) -> bool {
+    let r = field::de_be32(r_be);
+    let s = field::de_be32(s_be);
+    if scalar::es_cero(&r) || scalar::es_cero(&s) {
+        return false;
+    }
+    if field::cmp(&r, &scalar::N) >= 0 || field::cmp(&s, &scalar::N) >= 0 {
+        return false;
+    }
+    if scalar::es_alto(&s) {
+        return false; // S alta: rechazada
+    }
+    let w = match scalar::inv_mod(&s) {
+        Some(w) => w,
+        None => return false,
+    };
+    let (z, _) = scalar::reduce_be(z_be);
+    let u1 = scalar::mul_mod(&z, &w);
+    let u2 = scalar::mul_mod(&r, &w);
+    // R = u1·G + u2·P
+    let u1g = group::mul_g_be(&scalar::a_be32(&u1));
+    let u2p = group::mul_afin_be(&scalar::a_be32(&u2), p);
+    let big_r = match group::a_afin(&u2p) {
+        Some((x, y)) => group::sumar_afin(&u1g, &x, &y),
+        None => return false,
+    };
+    if big_r.es_infinito() {
+        return false;
+    }
+    let (rx, _) = match group::a_afin(&big_r) {
+        Some(v) => v,
+        None => return false,
+    };
+    // r == x(R) mod n
+    let (rxn, _) = scalar::reduce_be(&field::a_be32(&rx));
+    rxn == r
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
