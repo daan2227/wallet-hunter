@@ -84,6 +84,19 @@ pub fn mul_g_be(k: &[u8; 32]) -> Jp {
     r
 }
 
+/// k·P con k de 32 bytes big-endian y P arbitrario. Doble-y-suma. infinito si k=0 o P=inf.
+pub fn mul_afin_be(k: &[u8; 32], p: &Jp) -> Jp {
+    let (qx, qy) = match a_afin(p) { Some(v) => v, None => return Jp::infinito() };
+    let mut r = Jp::infinito();
+    for &byte in k.iter() {
+        for b in (0..8).rev() {
+            r = doblar(&r);
+            if (byte >> b) & 1 == 1 { r = sumar_afin(&r, &qx, &qy); }
+        }
+    }
+    r
+}
+
 /// Coordenadas afines (x,y) de un punto Jacobiano. None si es infinito.
 pub fn a_afin(p: &Jp) -> Option<(Fe, Fe)> {
     if p.es_infinito() { return None; }

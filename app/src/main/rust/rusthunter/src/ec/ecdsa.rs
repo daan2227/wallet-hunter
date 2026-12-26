@@ -64,6 +64,43 @@ pub fn sign(priv_be: &[u8; 32], z_be: &[u8; 32]) -> Option<(Fe, Fe, u8)> {
     }
 }
 
+/// x = r + n como entero de 256 bits; Some(bytes BE) si es un elemento de campo
+/// válido (< p), None si no (recid inválido).
+fn r_mas_n(r_be: &[u8; 32]) -> Option<[u8; 32]> {
+    let r = scalar::de_be32(r_be);
+    let mut s = [0u64; 4];
+    let mut carry: u128 = 0;
+    for i in 0..4 {
+        let t = r[i] as u128 + scalar::N[i] as u128 + carry;
+        s[i] = t as u64;
+        carry = t >> 64;
+    }
+    if carry != 0 || field::cmp(&s, &field::FP) >= 0 { return None; }
+    Some(scalar::a_be32(&s))
+}
+
+/// Recupera la clave pública de una firma (r, s, recid) sobre z.
+/// Q = r⁻¹·(s·R − z·G), con R el punto de abscisa r (+n si recid&2) y paridad recid&1.
+pub fn recover(r_be: &[u8; 32], s_be: &[u8; 32], recid: u8, z_be: &[u8; 32]) -> Option<group::Jp> {
+    if !scalar::seckey_valida(r_be) || !scalar::seckey_valida(s_be) { return None; }
+    let rx_be = if recid & 2 != 0 { r_mas_n(r_be)? } else { *r_be };
+    let mut p33 = [0u8; 33];
+    p33[0] = 0x02 | (recid & 1);
+    p33[1..].copy_from_slice(&rx_be);
+    let rp = group::descomprimir(&p33)?;
+    let rinv = scalar::inv_mod(&scalar::de_be32(r_be))?;
+    let (z, _) = scalar::reduce_be(z_be);
+    let u1 = scalar::mul_mod(&scalar::sub_mod(&field::ZERO, &z), &rinv);   // −z·r⁻¹
+    let u2 = scalar::mul_mod(&scalar::de_be32(s_be), &rinv);               //  s·r⁻¹
+    let a = group::mul_g_be(&scalar::a_be32(&u1));
+    let b = group::mul_afin_be(&scalar::a_be32(&u2), &rp);
+    let q = match group::a_afin(&b) {
+        Some((bx, by)) => group::sumar_afin(&a, &bx, &by),
+        None => a,
+    };
+    if q.es_infinito() { None } else { Some(q) }
+}
+
 fn der_int(be: &[u8; 32], out: &mut Vec<u8>) {
     let mut i = 0;
     while i < 31 && be[i] == 0 { i += 1; }
@@ -117,5 +154,20 @@ mod tests {
         let (r2, s2, _) = sign(&p2, &z2).unwrap();
         assert_eq!(hexs(&der(&r2, &s2)),
             "3045022100fcb306f6def9179cb52f6031be8337088e4df8999201f4f5ae3847ac7f8d20fd02207e6394ecdcc35e9996d585d46728cb59ccb2b7a90004437ad6856df0b21748f2");
+    }
+
+    #[test]
+    fn recupera_pubkey() {
+        // de la firma recuperable de priv=0x11..11 debe salir su pública.
+        let r = hx("b7efb2f8ff1f963c37e5a9807e4ff13b3bd599e56ae88d55d0e5d22f5bdf185c");
+        let s = hx("547eef8b7596cb38b7fdf31df4d25d0049aaa8370ad0d12aa3f3e12a879f1c4c");
+        let z = hx("cf80cd8aed482d5d1527d7dc72fceff84e6326592848447d2dc0b0e87dfc9a90");
+        let q = recover(&r, &s, 1, &z).unwrap();
+        assert_eq!(hexs(&group::comprimir(&q).unwrap()),
+            "034f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa");
+        // recid equivocado -> otra pública (no la correcta)
+        let q0 = recover(&r, &s, 0, &z).unwrap();
+        assert_ne!(hexs(&group::comprimir(&q0).unwrap()),
+            "034f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa");
     }
 }

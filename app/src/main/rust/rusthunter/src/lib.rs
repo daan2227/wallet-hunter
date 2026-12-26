@@ -506,3 +506,35 @@ pub extern "system" fn Java_com_hunter_btc_HunterEngine_recuperarNonce(
     if es_cero(&d) { return ret(&env, ""); }
     ret(&env, &sc_hex(&d))
 }
+
+/// Verifica una firma de mensaje (65 bytes hex) recuperando la pública y
+/// devolviendo su dirección P2PKH (y, si es comprimida, también P2SH-P2WPKH y
+/// P2WPKH), una por línea. "" si no se puede. Mainnet (como el C++ original).
+#[no_mangle]
+pub extern "system" fn Java_com_hunter_btc_HunterEngine_verificarMensaje(
+    mut env: JNIEnv, _c: JClass, jmsg: JString, jsig: JString,
+) -> jstring {
+    let m = jstr(&mut env, &jmsg);
+    let sig_hex = jstr(&mut env, &jsig);
+    if sig_hex.len() != 130 { return ret(&env, ""); }
+    let full = match sweep::de_hex(&sig_hex) { Some(v) if v.len() == 65 => v, _ => return ret(&env, "") };
+    let hdr = full[0] as i32;
+    if hdr < 27 || hdr > 42 { return ret(&env, ""); }
+    let recid = ((hdr - 27) & 3) as u8;
+    let comp = hdr >= 31;
+    let z = msg_hash(m.as_bytes());
+    let mut r = [0u8; 32]; r.copy_from_slice(&full[1..33]);
+    let mut s = [0u8; 32]; s.copy_from_slice(&full[33..65]);
+    let q = match ec::ecdsa::recover(&r, &s, recid, &z) { Some(q) => q, None => return ret(&env, "") };
+    let h160 = if comp {
+        match ec::group::comprimir(&q) { Some(p) => hashes::hash160(&p), None => return ret(&env, "") }
+    } else {
+        match ec::group::sin_comprimir(&q) { Some(p) => hashes::hash160(&p), None => return ret(&env, "") }
+    };
+    let mut out = address::p2pkh(&h160, false);
+    if comp {
+        out.push('\n'); out.push_str(&address::p2sh_p2wpkh(&h160, false));
+        out.push('\n'); out.push_str(&address::p2wpkh(&h160, false));
+    }
+    ret(&env, &out)
+}

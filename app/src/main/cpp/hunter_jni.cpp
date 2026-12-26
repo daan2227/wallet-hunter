@@ -1841,60 +1841,8 @@ Java_com_hunter_btc_HunterEngine_bip38GenerarCifrada(JNIEnv *env,jobject,jstring
 
 
 
-/* Hash de un mensaje al estilo Bitcoin: dSHA256( 0x18 "Bitcoin Signed
- * Message:\n" + varint(len) + msg ). */
-static void msg_hash(const std::string &msg, uint8_t out32[32]){
-    std::string pre; pre += (char)0x18; pre += "Bitcoin Signed Message:\n";
-    size_t n=msg.size();
-    if(n<0xfd) pre+=(char)n;
-    else if(n<=0xffff){ pre+=(char)0xfd; pre+=(char)(n&0xff); pre+=(char)((n>>8)&0xff); }
-    else { pre+=(char)0xfe; for(int i=0;i<4;i++) pre+=(char)((n>>(8*i))&0xff); }
-    pre+=msg;
-    uint8_t h1[32]; SHA256((const uint8_t*)pre.data(),pre.size(),h1); SHA256(h1,32,out32);
-}
 
 
-/* Verifica una firma (65 bytes hex) sobre un mensaje: recupera la pública y
- * devuelve su dirección P2PKH (comprimida o no según la cabecera), o "". Quien
- * llama compara esa dirección con la que dice ser el firmante. */
-JNIEXPORT jstring JNICALL
-Java_com_hunter_btc_HunterEngine_verificarMensaje(JNIEnv *env,jobject,jstring jmsg,jstring jsig){
-    std::string m=utf8_de(env,jmsg);   /* UTF-8 de verdad: ver utf8_de */
-    const char *sg=env->GetStringUTFChars(jsig,nullptr); std::string s=sg?sg:""; if(sg) env->ReleaseStringUTFChars(jsig,sg);
-    if(s.size()!=130) return env->NewStringUTF("");
-    uint8_t full[65];
-    for(int i=0;i<65;i++){ int a=-1,b=-1; char c1=tolower(s[i*2]),c2=tolower(s[i*2+1]);
-        if(c1>='0'&&c1<='9')a=c1-'0'; else if(c1>='a'&&c1<='f')a=c1-'a'+10;
-        if(c2>='0'&&c2<='9')b=c2-'0'; else if(c2>='a'&&c2<='f')b=c2-'a'+10;
-        if(a<0||b<0) return env->NewStringUTF(""); full[i]=(uint8_t)((a<<4)|b); }
-    /* Cabecera (BIP137): 27-30 sin comprimir (1...), 31-34 comprimida,
-       35-38 P2SH-P2WPKH (3...) y 39-42 P2WPKH (bc1q...). Antes se rechazaba
-       todo lo que pasara de 34, así que una firma válida de una dirección 3... o
-       bc1q... salía siempre "no coincide". */
-    int hdr=full[0]; if(hdr<27||hdr>42) return env->NewStringUTF("");
-    int recid=(hdr-27)&3; bool comp=hdr>=31;
-    secp256k1_context *ctx=secp256k1_context_create(SECP256K1_CONTEXT_VERIFY);
-    uint8_t hash[32]; msg_hash(m,hash);
-    secp256k1_ecdsa_recoverable_signature rsig; secp256k1_pubkey pub;
-    std::string out="";
-    if(secp256k1_ecdsa_recoverable_signature_parse_compact(ctx,&rsig,full+1,recid) &&
-       secp256k1_ecdsa_recover(ctx,&pub,&rsig,hash)){
-        uint8_t ser[65]; size_t len=comp?33:65;
-        secp256k1_ec_pubkey_serialize(ctx,ser,&len,&pub,comp?SECP256K1_EC_COMPRESSED:SECP256K1_EC_UNCOMPRESSED);
-        uint8_t sha[32],h160[20]; SHA256(ser,len,sha); RIPEMD160(sha,32,h160);
-        char addr[MAX_ADDR]={0}; h160_to_addr(h160,addr); out=addr;
-        /* Una clave comprimida firma igual para sus tres direcciones (Electrum y
-           Sparrow usan 31-34 también para segwit): se devuelven todas, una por
-           línea, y quien llama mira si la que le dicen está entre ellas. */
-        if(comp){
-            char a3[MAX_ADDR]={0}; h160_to_p2sh(h160,a3);   /* calcula el redeemScript por dentro */
-            char ab[MAX_ADDR]={0}; h160_to_bech32(h160,ab);
-            out+="\n"; out+=a3; out+="\n"; out+=ab;
-        }
-    }
-    secp256k1_context_destroy(ctx);
-    return env->NewStringUTF(out.c_str());
-}
 
 /* Derivación pública no endurecida (CKDpub): hijo i de un nodo (pub, chain). */
 static bool ckd_pub(secp256k1_context *ctx, const secp256k1_pubkey *par,
