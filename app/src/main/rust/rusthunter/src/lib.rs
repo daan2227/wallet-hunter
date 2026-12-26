@@ -21,6 +21,7 @@ mod semdir;
 mod vanity;
 mod bsgs;
 mod kangaroo;
+mod recovery;
 mod ecops;
 mod bip39_words;
 mod bip39;

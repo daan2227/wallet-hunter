@@ -45,7 +45,6 @@ add_library(hunter_jni SHARED hunter_jni.cpp
         ligero_jni.cpp
         mnemonic.cpp
         bip32.cpp
-        recovery_engine.cpp
         gpu/gpu_jni.cpp
         minero_jni.cpp
         sha512.cpp
