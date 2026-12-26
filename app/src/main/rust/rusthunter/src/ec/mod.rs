@@ -6,3 +6,4 @@
 pub mod field;
 pub mod group;
 pub mod scalar;
+pub mod ecdsa;

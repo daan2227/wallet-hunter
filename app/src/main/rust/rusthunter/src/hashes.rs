@@ -25,6 +25,13 @@ pub fn hash160(d: &[u8]) -> [u8; 20] {
 use hmac::{Hmac, Mac};
 use sha2::Sha512;
 
+/// HMAC-SHA256 (RFC6979).
+pub fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
+    let mut m = <Hmac<Sha256>>::new_from_slice(key).expect("hmac key");
+    m.update(msg);
+    m.finalize().into_bytes().into()
+}
+
 /// HMAC-SHA512 (BIP32).
 pub fn hmac_sha512(key: &[u8], msg: &[u8]) -> [u8; 64] {
     let mut m = <Hmac<Sha512>>::new_from_slice(key).expect("hmac key");

@@ -424,3 +424,85 @@ pub extern "system" fn Java_com_hunter_btc_HunterEngine_deriveRuta(
         _ => ret(&env, ""),
     }
 }
+
+// ── Firma ECDSA (EC puro, RFC6979 como libsecp256k1) ──────────────────────────
+/// Hash estilo Bitcoin: dSHA256( 0x18 "Bitcoin Signed Message:\n" + varint(len) + msg ).
+fn msg_hash(msg: &[u8]) -> [u8; 32] {
+    let mut pre: Vec<u8> = Vec::with_capacity(32 + msg.len());
+    pre.push(0x18);
+    pre.extend_from_slice(b"Bitcoin Signed Message:\n");
+    let n = msg.len();
+    if n < 0xfd {
+        pre.push(n as u8);
+    } else if n <= 0xffff {
+        pre.push(0xfd);
+        pre.push((n & 0xff) as u8);
+        pre.push(((n >> 8) & 0xff) as u8);
+    } else {
+        pre.push(0xfe);
+        for i in 0..4 { pre.push(((n >> (8 * i)) & 0xff) as u8); }
+    }
+    pre.extend_from_slice(msg);
+    hashes::sha256d(&pre)
+}
+
+/// Firma un hash de 32 bytes (hex) con una privada hex → firma DER (hex). Para PSBT.
+#[no_mangle]
+pub extern "system" fn Java_com_hunter_btc_HunterEngine_firmarHash(
+    mut env: JNIEnv, _c: JClass, jpriv: JString, jhash: JString,
+) -> jstring {
+    let p = match hex32(&jstr(&mut env, &jpriv)) { Some(x) => x, None => return ret(&env, "") };
+    let z = match hex32(&jstr(&mut env, &jhash)) { Some(x) => x, None => return ret(&env, "") };
+    match ec::ecdsa::sign(&p, &z) {
+        Some((r, s, _)) => ret(&env, &a_hex(&ec::ecdsa::der(&r, &s))),
+        None => ret(&env, ""),
+    }
+}
+
+/// Firma un mensaje con una privada hex (64). Firma compacta recuperable de 65
+/// bytes hex (cabecera 31+recid para clave comprimida, + r + s).
+#[no_mangle]
+pub extern "system" fn Java_com_hunter_btc_HunterEngine_firmarMensaje(
+    mut env: JNIEnv, _c: JClass, jhex: JString, jmsg: JString,
+) -> jstring {
+    let p = match hex32(&jstr(&mut env, &jhex)) { Some(x) => x, None => return ret(&env, "") };
+    let m = jstr(&mut env, &jmsg);
+    let z = msg_hash(m.as_bytes());
+    match ec::ecdsa::sign(&p, &z) {
+        Some((r, s, recid)) => {
+            let mut out = Vec::with_capacity(65);
+            out.push(31 + recid);                 // 27 + recid + 4 (comprimida)
+            out.extend_from_slice(&ec::ecdsa::compacta(&r, &s));
+            ret(&env, &a_hex(&out))
+        }
+        None => ret(&env, ""),
+    }
+}
+
+/// Recupera la clave privada de dos firmas ECDSA que reutilizan el nonce.
+/// k = (z1-z2)/(s1-s2) mod n ; d = (s1·k - z1)/r mod n. "" si no se puede.
+#[no_mangle]
+pub extern "system" fn Java_com_hunter_btc_HunterEngine_recuperarNonce(
+    mut env: JNIEnv, _c: JClass,
+    jr: JString, js1: JString, jz1: JString, js2: JString, jz2: JString,
+) -> jstring {
+    use ec::scalar::{a_hex as sc_hex, de_hex_mod, es_cero, inv_mod, mul_mod, sub_mod};
+    let (r, s1, z1, s2, z2) = match (
+        de_hex_mod(&jstr(&mut env, &jr)),
+        de_hex_mod(&jstr(&mut env, &js1)),
+        de_hex_mod(&jstr(&mut env, &jz1)),
+        de_hex_mod(&jstr(&mut env, &js2)),
+        de_hex_mod(&jstr(&mut env, &jz2)),
+    ) {
+        (Some(r), Some(s1), Some(z1), Some(s2), Some(z2)) => (r, s1, z1, s2, z2),
+        _ => return ret(&env, ""),
+    };
+    let ds = sub_mod(&s1, &s2);
+    if es_cero(&ds) { return ret(&env, ""); }
+    let inv = match inv_mod(&ds) { Some(v) => v, None => return ret(&env, "") };
+    let rinv = match inv_mod(&r) { Some(v) => v, None => return ret(&env, "") };
+    let k = mul_mod(&sub_mod(&z1, &z2), &inv);
+    let d = mul_mod(&sub_mod(&mul_mod(&s1, &k), &z1), &rinv);
+    if es_cero(&d) { return ret(&env, ""); }
+    ret(&env, &sc_hex(&d))
+}

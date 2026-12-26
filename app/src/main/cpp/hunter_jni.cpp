@@ -1615,31 +1615,6 @@ Java_com_hunter_btc_HunterEngine_infoDeRuta(JNIEnv *env, jobject, jstring jmn, j
 
 
 
-/* Firma un hash de 32 bytes (hex) con una privada hex → firma DER (hex, sin el
- * byte de sighash). Para firmar PSBT. */
-JNIEXPORT jstring JNICALL
-Java_com_hunter_btc_HunterEngine_firmarHash(JNIEnv *env,jobject,jstring jpriv,jstring jhash){
-    const char *pv=env->GetStringUTFChars(jpriv,nullptr); std::string ps=pv?pv:""; if(pv) env->ReleaseStringUTFChars(jpriv,pv);
-    const char *hs=env->GetStringUTFChars(jhash,nullptr); std::string hh=hs?hs:""; if(hs) env->ReleaseStringUTFChars(jhash,hs);
-    LimpiaCadena lps{&ps};
-    if(ps.size()!=64||hh.size()!=64) return env->NewStringUTF("");
-    uint8_t k[32],z[32];
-    LimpiaT<uint8_t[32]> lk{&k};
-    auto hx=[&](const std::string&s,uint8_t*o)->bool{ for(int i=0;i<32;i++){ int a=-1,b=-1; char c1=tolower(s[i*2]),c2=tolower(s[i*2+1]);
-        if(c1>='0'&&c1<='9')a=c1-'0'; else if(c1>='a'&&c1<='f')a=c1-'a'+10; if(c2>='0'&&c2<='9')b=c2-'0'; else if(c2>='a'&&c2<='f')b=c2-'a'+10;
-        if(a<0||b<0) return false; o[i]=(uint8_t)((a<<4)|b);} return true; };
-    if(!hx(ps,k)||!hx(hh,z)) return env->NewStringUTF("");
-    secp256k1_context *ctx=secp256k1_context_create(SECP256K1_CONTEXT_SIGN);
-    std::string out="";
-    secp256k1_ecdsa_signature sig;
-    if(secp256k1_ec_seckey_verify(ctx,k) && secp256k1_ecdsa_sign(ctx,&sig,z,k,nullptr,nullptr)){
-        uint8_t der[72]; size_t dl=72;
-        if(secp256k1_ecdsa_signature_serialize_der(ctx,der,&dl,&sig)){
-            char hex[160]; for(size_t i=0;i<dl;i++) snprintf(hex+i*2,3,"%02x",der[i]); out=hex; }
-    }
-    secp256k1_context_destroy(ctx);
-    return env->NewStringUTF(out.c_str());
-}
 
 
 /* ── BIP38: clave privada cifrada con contraseña (no multiplicada por EC) ──
@@ -1865,46 +1840,6 @@ Java_com_hunter_btc_HunterEngine_bip38GenerarCifrada(JNIEnv *env,jobject,jstring
 }
 
 
-/* Recuperación por nonce reutilizado. Dadas dos firmas (misma r) con sus s y
- * sus hashes de mensaje z, despeja la privada:
- *   k = (z1 - z2) / (s1 - s2)   mod n
- *   d = (s1·k - z1) / r         mod n
- * Devuelve la privada en 64 hex, o "" si no se puede (p. ej. s1==s2). Toda la
- * aritmética va mod n (orden de secp256k1) con BIGNUM de OpenSSL. */
-JNIEXPORT jstring JNICALL
-Java_com_hunter_btc_HunterEngine_recuperarNonce(JNIEnv *env,jobject,
-        jstring jr,jstring js1,jstring jz1,jstring js2,jstring jz2){
-    auto bn=[&](jstring js)->BIGNUM*{ const char*c=env->GetStringUTFChars(js,nullptr);
-        BIGNUM*b=nullptr; if(c) BN_hex2bn(&b,c); if(c) env->ReleaseStringUTFChars(js,c); return b; };
-    BIGNUM *n=nullptr; BN_hex2bn(&n,"FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141");
-    BIGNUM *r=bn(jr),*s1=bn(js1),*z1=bn(jz1),*s2=bn(js2),*z2=bn(jz2);
-    std::string res="";
-    BN_CTX *c=BN_CTX_new();
-    if(n&&r&&s1&&z1&&s2&&z2&&c){
-        BIGNUM *ds=BN_new(),*inv=BN_new(),*dz=BN_new(),*k=BN_new();
-        BIGNUM *sk=BN_new(),*num=BN_new(),*rinv=BN_new(),*d=BN_new();
-        BN_mod_sub(ds,s1,s2,n,c);
-        if(!BN_is_zero(ds) && BN_mod_inverse(inv,ds,n,c) && BN_mod_inverse(rinv,r,n,c)){
-            BN_mod_sub(dz,z1,z2,n,c);
-            BN_mod_mul(k,dz,inv,n,c);
-            BN_mod_mul(sk,s1,k,n,c);
-            BN_mod_sub(num,sk,z1,n,c);
-            BN_mod_mul(d,num,rinv,n,c);
-            if(!BN_is_zero(d)){
-                uint8_t raw[32]={0}; int nb=BN_num_bytes(d);
-                if(nb<=32){ BN_bn2bin(d,raw+(32-nb));
-                    char out[65]; for(int i=0;i<32;i++) snprintf(out+i*2,3,"%02x",raw[i]); res=out;
-                    OPENSSL_cleanse(out,sizeof out); }
-                OPENSSL_cleanse(raw,sizeof raw);
-            }
-        }
-        // BN_clear_free: k y d son el nonce y la clave privada; BN_free no borra su memoria.
-        BN_clear_free(ds);BN_clear_free(inv);BN_clear_free(dz);BN_clear_free(k);BN_clear_free(sk);BN_clear_free(num);BN_clear_free(rinv);BN_clear_free(d);
-    }
-    if(n)BN_free(n); if(r)BN_free(r); if(s1)BN_free(s1); if(z1)BN_free(z1);
-    if(s2)BN_free(s2); if(z2)BN_free(z2); if(c)BN_CTX_free(c);
-    return env->NewStringUTF(res.c_str());
-}
 
 /* Hash de un mensaje al estilo Bitcoin: dSHA256( 0x18 "Bitcoin Signed
  * Message:\n" + varint(len) + msg ). */
@@ -1918,34 +1853,6 @@ static void msg_hash(const std::string &msg, uint8_t out32[32]){
     uint8_t h1[32]; SHA256((const uint8_t*)pre.data(),pre.size(),h1); SHA256(h1,32,out32);
 }
 
-/* Firma un mensaje con una privada hex (64). Devuelve la firma compacta
- * recuperable en 65 bytes hex (cabecera 27+recid+4 comprimida, + r + s). */
-JNIEXPORT jstring JNICALL
-Java_com_hunter_btc_HunterEngine_firmarMensaje(JNIEnv *env,jobject,jstring jhex,jstring jmsg){
-    const char *hx=env->GetStringUTFChars(jhex,nullptr); std::string h=hx?hx:""; if(hx) env->ReleaseStringUTFChars(jhex,hx);
-    std::string m=utf8_de(env,jmsg);   /* UTF-8 de verdad: ver utf8_de */
-    LimpiaCadena lh{&h};
-    if(h.size()!=64) return env->NewStringUTF("");
-    uint8_t k[32]; LimpiaT<uint8_t[32]> lk{&k};
-    for(int i=0;i<32;i++){ int a=-1,b=-1; char c1=tolower(h[i*2]),c2=tolower(h[i*2+1]);
-        if(c1>='0'&&c1<='9')a=c1-'0'; else if(c1>='a'&&c1<='f')a=c1-'a'+10;
-        if(c2>='0'&&c2<='9')b=c2-'0'; else if(c2>='a'&&c2<='f')b=c2-'a'+10;
-        if(a<0||b<0) return env->NewStringUTF(""); k[i]=(uint8_t)((a<<4)|b); }
-    secp256k1_context *ctx=secp256k1_context_create(SECP256K1_CONTEXT_SIGN);
-    uint8_t hash[32]; msg_hash(m,hash);
-    secp256k1_ecdsa_recoverable_signature rsig;
-    std::string out="";
-    if(secp256k1_ec_seckey_verify(ctx,k) &&
-       secp256k1_ecdsa_sign_recoverable(ctx,&rsig,hash,k,nullptr,nullptr)){
-        uint8_t comp[64]; int recid=0;
-        secp256k1_ecdsa_recoverable_signature_serialize_compact(ctx,comp,&recid,&rsig);
-        uint8_t full[65]; full[0]=(uint8_t)(27+recid+4);  // +4: clave comprimida
-        memcpy(full+1,comp,64);
-        char hex[131]; for(int i=0;i<65;i++) snprintf(hex+i*2,3,"%02x",full[i]); out=hex;
-    }
-    secp256k1_context_destroy(ctx);
-    return env->NewStringUTF(out.c_str());
-}
 
 /* Verifica una firma (65 bytes hex) sobre un mensaje: recupera la pública y
  * devuelve su dirección P2PKH (comprimida o no según la cabecera), o "". Quien
