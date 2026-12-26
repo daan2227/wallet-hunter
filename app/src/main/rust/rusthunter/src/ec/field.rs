@@ -157,6 +157,33 @@ pub fn inv(a: &Fe) -> Fe {
     t
 }
 
+/// Negación modular: -a = p - a (0 -> 0).
+#[inline]
+pub fn neg(a: &Fe) -> Fe { sub(&ZERO, a) }
+
+/// Exponente (p+1)/4, para la raíz cuadrada modular (p ≡ 3 mod 4).
+pub const SQRT_EXP: Fe = [
+    0xFFFFFFFFBFFFFF0C, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF, 0x3FFFFFFFFFFFFFFF,
+];
+
+/// a^e mod p por cuadrado-y-multiplica (exponente en limbs LE).
+pub fn pow(a: &Fe, e: &Fe) -> Fe {
+    let mut r = ONE;
+    for i in (0..4).rev() {
+        for b in (0..64).rev() {
+            r = sqr(&r);
+            if (e[i] >> b) & 1 == 1 { r = mul(&r, a); }
+        }
+    }
+    r
+}
+
+/// Raíz cuadrada modular. None si a no es residuo cuadrático.
+pub fn sqrt(a: &Fe) -> Option<Fe> {
+    let r = pow(a, &SQRT_EXP);
+    if sqr(&r) == *a { Some(r) } else { None }
+}
+
 /// Carga un Fe desde 32 bytes big-endian.
 pub fn de_be32(b: &[u8]) -> Fe {
     let mut r = [0u64; 4];

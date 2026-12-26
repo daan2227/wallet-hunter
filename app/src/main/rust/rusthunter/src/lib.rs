@@ -10,6 +10,7 @@
 
 mod encoding;
 mod hashes;
+mod address;
 mod ec;
 mod sweep;
 mod warpwallet;
@@ -272,4 +273,136 @@ pub extern "system" fn Java_com_hunter_btc_HunterEngine_hexDeWif(
         Some((k, _)) => ret(&env, &a_hex(&k)),
         None => ret(&env, ""),
     }
+}
+
+// ── Direcciones: de WIF / privada / pública (EC puro) ─────────────────────────
+use ec::group::Jp;
+
+fn pub_comp_h160(p: &Jp) -> Option<([u8; 33], [u8; 20])> {
+    let c = ec::group::comprimir(p)?;
+    let h = hashes::hash160(&c);
+    Some((c, h))
+}
+
+/// Jp desde una entrada ya limpia (minúsculas, sin 0x): privada(64) / comp(66) / sin comp(130).
+fn jp_de_entrada(hex: &str) -> Option<Jp> {
+    match hex.len() {
+        64 => {
+            let k = hex32(hex)?;
+            if !ec::scalar::seckey_valida(&k) { return None; }
+            Some(ec::group::mul_g_be(&k))
+        }
+        66 if hex.starts_with("02") || hex.starts_with("03") => {
+            let b = sweep::de_hex(hex)?;
+            ec::group::descomprimir(&b)
+        }
+        130 if hex.starts_with("04") => {
+            let b = sweep::de_hex(hex)?;
+            ec::group::desde_sin_comprimir(&b)
+        }
+        _ => None,
+    }
+}
+
+fn limpia_hex(s: &str) -> String {
+    let t: String = s.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase();
+    t.strip_prefix("0x").map(|x| x.to_string()).unwrap_or(t)
+}
+
+/// WIF (mainnet) → su dirección P2PKH (comp o sin comp según el WIF), o "".
+#[no_mangle]
+pub extern "system" fn Java_com_hunter_btc_HunterEngine_wifToAddr(
+    mut env: JNIEnv, _c: JClass, jwif: JString,
+) -> jstring {
+    let w = jstr(&mut env, &jwif);
+    let (k, comp) = match encoding::wif_decode(&w, false) { Some(x) => x, None => return ret(&env, "") };
+    if !ec::scalar::seckey_valida(&k) { return ret(&env, ""); }
+    let p = ec::group::mul_g_be(&k);
+    let h = if comp {
+        hashes::hash160(&ec::group::comprimir(&p).unwrap())
+    } else {
+        hashes::hash160(&ec::group::sin_comprimir(&p).unwrap())
+    };
+    ret(&env, &address::p2pkh(&h, false))
+}
+
+/// Privada hex (64) → "WIFcomprimida|P2PKH", o "".
+#[no_mangle]
+pub extern "system" fn Java_com_hunter_btc_HunterEngine_datosDeClave(
+    mut env: JNIEnv, _c: JClass, jhex: JString,
+) -> jstring {
+    let h = jstr(&mut env, &jhex);
+    if h.len() != 64 { return ret(&env, ""); }
+    let k = match hex32(&h) { Some(k) if ec::scalar::seckey_valida(&k) => k, _ => return ret(&env, "") };
+    let p = ec::group::mul_g_be(&k);
+    let (_, h160) = pub_comp_h160(&p).unwrap();
+    let wif = encoding::wif_encode(&k, true, false);
+    ret(&env, &format!("{wif}|{}", address::p2pkh(&h160, false)))
+}
+
+/// Privada/pública → todas sus direcciones, "etiqueta=direccion" por línea (mainnet). "" si no vale.
+#[no_mangle]
+pub extern "system" fn Java_com_hunter_btc_HunterEngine_direccionesDe(
+    mut env: JNIEnv, _c: JClass, jin: JString,
+) -> jstring {
+    let hex = limpia_hex(&jstr(&mut env, &jin));
+    let p = match jp_de_entrada(&hex) { Some(p) => p, None => return ret(&env, "") };
+    let comp = ec::group::comprimir(&p).unwrap();
+    let unc = ec::group::sin_comprimir(&p).unwrap();
+    let hc = hashes::hash160(&comp);
+    let hu = hashes::hash160(&unc);
+    let mut r = String::new();
+    r.push_str(&format!("P2PKH (compressed)={}\n", address::p2pkh(&hc, false)));
+    r.push_str(&format!("P2PKH (uncompressed)={}\n", address::p2pkh(&hu, false)));
+    r.push_str(&format!("P2SH-P2WPKH={}\n", address::p2sh_p2wpkh(&hc, false)));
+    r.push_str(&format!("P2WPKH (bech32)={}\n", address::p2wpkh(&hc, false)));
+    if let Some(a) = address::p2tr_de_pub(&comp, false) {
+        r.push_str(&format!("P2TR (taproot)={a}\n"));
+    }
+    ret(&env, &r)
+}
+
+/// Todas las direcciones de un WIF (P2PKH y, si es comprimida, P2WPKH/P2SH-P2WPKH/P2TR). "" si no vale.
+#[no_mangle]
+pub extern "system" fn Java_com_hunter_btc_HunterEngine_wifDirecciones(
+    mut env: JNIEnv, _c: JClass, jwif: JString, jtestnet: jboolean,
+) -> jstring {
+    let testnet = jtestnet != 0;
+    let w = jstr(&mut env, &jwif);
+    let (k, comp) = match encoding::wif_decode(&w, testnet) { Some(x) => x, None => return ret(&env, "") };
+    if !ec::scalar::seckey_valida(&k) { return ret(&env, ""); }
+    let p = ec::group::mul_g_be(&k);
+    let c33 = ec::group::comprimir(&p).unwrap();
+    let h = if comp { hashes::hash160(&c33) } else { hashes::hash160(&ec::group::sin_comprimir(&p).unwrap()) };
+    let mut r = String::new();
+    r.push_str(&format!("P2PKH {}\n", address::p2pkh(&h, testnet)));
+    if comp {
+        r.push_str(&format!("P2WPKH {}\n", address::p2wpkh(&h, testnet)));
+        r.push_str(&format!("P2SH-P2WPKH {}\n", address::p2sh_p2wpkh(&h, testnet)));
+        if let Some(a) = address::p2tr_de_pub(&c33, testnet) {
+            r.push_str(&format!("P2TR {a}\n"));
+        }
+    }
+    ret(&env, &r)
+}
+
+/// Importa WIF (comp/sin comp) o 64 hex → "WIF|P2PKH|{1 si comprimida}", o "".
+#[no_mangle]
+pub extern "system" fn Java_com_hunter_btc_HunterEngine_importarClave(
+    mut env: JNIEnv, _c: JClass, jentrada: JString, jtestnet: jboolean, jhexcomp: jboolean,
+) -> jstring {
+    let testnet = jtestnet != 0;
+    let s: String = jstr(&mut env, &jentrada).chars().filter(|c| !c.is_whitespace()).collect();
+    let (k, comp) = if s.len() == 64 {
+        match hex32(&s) { Some(k) => (k, jhexcomp != 0), None => return ret(&env, "") }
+    } else {
+        match encoding::wif_decode(&s, testnet) { Some(x) => x, None => return ret(&env, "") }
+    };
+    if !ec::scalar::seckey_valida(&k) { return ret(&env, ""); }
+    let wif = encoding::wif_encode(&k, comp, testnet);
+    let p = ec::group::mul_g_be(&k);
+    let h = if comp { hashes::hash160(&ec::group::comprimir(&p).unwrap()) }
+            else { hashes::hash160(&ec::group::sin_comprimir(&p).unwrap()) };
+    let addr = address::p2pkh(&h, testnet);
+    ret(&env, &format!("{wif}|{addr}|{}", if comp { 1 } else { 0 }))
 }

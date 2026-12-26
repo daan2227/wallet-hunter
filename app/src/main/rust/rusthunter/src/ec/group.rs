@@ -112,6 +112,48 @@ pub fn sin_comprimir(p: &Jp) -> Option<[u8; 65]> {
     Some(out)
 }
 
+/// b = x^3 + 7 (curva secp256k1: y^2 = x^3 + 7).
+fn rhs_curva(x: &Fe) -> Fe {
+    let x3 = f::mul(&f::sqr(x), x);
+    f::add(&x3, &[7, 0, 0, 0])
+}
+
+/// Descomprime una pública de 33 bytes (0x02/0x03 || x) a punto afín (z=1). None si no está en la curva.
+pub fn descomprimir(pub33: &[u8]) -> Option<Jp> {
+    if pub33.len() != 33 || (pub33[0] != 0x02 && pub33[0] != 0x03) { return None; }
+    let x = f::de_be32(&pub33[1..33]);
+    if f::cmp(&x, &f::FP) >= 0 { return None; }
+    let y0 = f::sqrt(&rhs_curva(&x))?;
+    let impar = pub33[0] & 1;
+    let y = if (y0[0] & 1) as u8 != impar { f::neg(&y0) } else { y0 };
+    Some(Jp { x, y, z: ONE })
+}
+
+/// Parsea una pública sin comprimir (0x04 || x || y). None si no está en la curva.
+pub fn desde_sin_comprimir(pub65: &[u8]) -> Option<Jp> {
+    if pub65.len() != 65 || pub65[0] != 0x04 { return None; }
+    let x = f::de_be32(&pub65[1..33]);
+    let y = f::de_be32(&pub65[33..65]);
+    if f::cmp(&x, &f::FP) >= 0 || f::cmp(&y, &f::FP) >= 0 { return None; }
+    if f::sqr(&y) != rhs_curva(&x) { return None; }
+    Some(Jp { x, y, z: ONE })
+}
+
+/// Punto interno de Taproot (BIP340): levanta x a su punto de Y par (z=1). None si x no es válida.
+pub fn lift_x_par(x_be: &[u8; 32]) -> Option<Jp> {
+    let x = f::de_be32(x_be);
+    if f::cmp(&x, &f::FP) >= 0 { return None; }
+    let y0 = f::sqrt(&rhs_curva(&x))?;
+    let y = if y0[0] & 1 == 1 { f::neg(&y0) } else { y0 };
+    Some(Jp { x, y, z: ONE })
+}
+
+/// Clave x-only (32 bytes) de un punto. None si es infinito.
+pub fn x_only(p: &Jp) -> Option<[u8; 32]> {
+    let (x, _) = a_afin(p)?;
+    Some(f::a_be32(&x))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
