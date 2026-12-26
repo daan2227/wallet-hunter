@@ -93,7 +93,6 @@ static void install_crash_handlers() {
 /* Limpian al salir del ámbito —también con return o continue— un secreto que vive en la pila o en un std::string. */
 template<class T> struct LimpiaT { T *p; ~LimpiaT(){ OPENSSL_cleanse((void*)p, sizeof(T)); } };
 struct LimpiaCadena { std::string *s; ~LimpiaCadena(){ if(!s->empty()) OPENSSL_cleanse(&(*s)[0], s->size()); } };
-#include "vanity.h"        /* generador de direcciones vanity (motor del escaner) */
 #include "bsgs.h"          /* baby-step/giant-step para rangos pequenos */
 #define N_PATHS       9
 
@@ -599,30 +598,6 @@ Java_com_hunter_btc_HunterEngine_kangarooOps(JNIEnv *, jobject){
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_hunter_btc_HunterEngine_kangarooRunning(JNIEnv *, jobject){
     return (g_kg_vivo && !g_kg.encontrado.load()) ? JNI_TRUE : JNI_FALSE;
-}
-
-/* ---------- Generador vanity ---------- */
-extern "C" JNIEXPORT void JNICALL
-Java_com_hunter_btc_HunterEngine_vanityStart(JNIEnv *env, jobject, jstring pref, jint hilos, jint mode){
-    const char *p=env->GetStringUTFChars(pref,nullptr);
-    vanity_arrancar(p?p:"", (int)hilos, (int)mode);
-    if(p) env->ReleaseStringUTFChars(pref,p);
-}
-extern "C" JNIEXPORT void JNICALL
-Java_com_hunter_btc_HunterEngine_vanityStop(JNIEnv *, jobject){ vanity_parar(); }
-
-extern "C" JNIEXPORT jlong JNICALL
-Java_com_hunter_btc_HunterEngine_vanityCount(JNIEnv *, jobject){
-    return (jlong)g_van_count.load();
-}
-extern "C" JNIEXPORT jstring JNICALL
-Java_com_hunter_btc_HunterEngine_vanityResult(JNIEnv *env, jobject){
-    std::string r;
-    if(g_van_found.load()){
-        std::lock_guard<std::mutex> lk(g_van_mx);
-        if(!g_van_priv.empty()) r=g_van_priv+"|"+g_van_addr;
-    }
-    return env->NewStringUTF(r.c_str());
 }
 
 /* ---------- BSGS (rango pequeno conocido) ---------- */

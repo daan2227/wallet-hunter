@@ -31,7 +31,7 @@ const LOCAL_BATCH: usize = 128;
 const MAX_CSV_ROWS: u64 = 120_000_000;
 const JAC_BATCH: i64 = 16000;
 const ESC_M: i64 = 512;
-const ESC_GRUPO: i64 = 2 * ESC_M + 1;
+pub(crate) const ESC_GRUPO: i64 = 2 * ESC_M + 1;
 const MAX_CANARIOS: usize = 16;
 const COINC_TOPE: usize = 200;
 const I9_REG: usize = 9;
@@ -683,13 +683,13 @@ fn gen_privkey_fast(out: &mut [u8; 32], rng: &mut Xr128, cfg: &RangeCfg) {
 }
 
 // ───────────────────────── escáner EC por lotes ─────────────────────────
-struct EscTabla {
+pub(crate) struct EscTabla {
     gx: Vec<Fe>, // índices 1..=ESC_M
     gy: Vec<Fe>,
     sx: Fe,
     sy: Fe,
 }
-fn esc_tabla_crear() -> EscTabla {
+pub(crate) fn esc_tabla_crear() -> EscTabla {
     let m = ESC_M as usize;
     let mut pts: Vec<group::Jp> = Vec::with_capacity(m + 1);
     pts.push(group::Jp { x: f::GX, y: f::GY, z: f::ONE }); // G
@@ -742,7 +742,7 @@ fn emite_seis(x: &Fe, impar: bool, j: i32, f: &mut dyn FnMut(&[u8; 20], i32, i32
 /// Un grupo simétrico alrededor de (cx,cy); avanza el centro a +ESC_GRUPO*G.
 /// Devuelve false si el denominador es 0 (centro justo en ±iG): el llamador
 /// recurre al cálculo clave a clave. seis=false: sólo la clave de cada punto.
-fn esc_grupo(
+pub(crate) fn esc_grupo(
     t: &EscTabla,
     cx: &mut Fe,
     cy: &mut Fe,
@@ -816,7 +816,7 @@ fn esc_grupo(
 }
 
 /// Clave privada de un hallazgo raw: centro kc, desplazamiento j, variante v.
-fn esc_clave(kc: &[u8; 32], j: i32, v: i32) -> Option<[u8; 32]> {
+pub(crate) fn esc_clave(kc: &[u8; 32], j: i32, v: i32) -> Option<[u8; 32]> {
     let base = scalar::de_be32(kc);
     let mut s = if j == 0 {
         base
