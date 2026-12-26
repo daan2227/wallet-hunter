@@ -8,6 +8,8 @@
 //! del banco `tools/ec-harness` de C++: verifican bit a bit contra los mismos
 //! vectores de referencia.
 
+mod encoding;
+mod hashes;
 mod ec;
 mod sweep;
 mod warpwallet;
@@ -224,3 +226,50 @@ estado_jni!(MS,
     Java_com_hunter_btc_HunterEngine_milksadHechas,
     Java_com_hunter_btc_HunterEngine_milksadTotal,
     Java_com_hunter_btc_HunterEngine_milksadResultado);
+
+// ── Herramientas de clave: privada → pública / WIF (EC puro) ──────────────────
+fn hex32(s: &str) -> Option<[u8; 32]> {
+    let v = sweep::de_hex(s)?;
+    if v.len() != 32 { return None; }
+    let mut k = [0u8; 32];
+    k.copy_from_slice(&v);
+    Some(k)
+}
+
+/// Privada hex (64) → pública comprimida hex (66), o "" si la clave no es válida.
+#[no_mangle]
+pub extern "system" fn Java_com_hunter_btc_HunterEngine_pubDeHex(
+    mut env: JNIEnv, _c: JClass, jhex: JString,
+) -> jstring {
+    let h = jstr(&mut env, &jhex);
+    let k = match hex32(&h) { Some(k) if ec::scalar::seckey_valida(&k) => k, _ => return ret(&env, "") };
+    match ec::group::comprimir(&ec::group::mul_g_be(&k)) {
+        Some(p) => ret(&env, &a_hex(&p)),
+        None => ret(&env, ""),
+    }
+}
+
+/// Privada hex (64, admite prefijo 0x) → "WIFcomprimida|WIFsin_comprimir" (mainnet), o "".
+#[no_mangle]
+pub extern "system" fn Java_com_hunter_btc_HunterEngine_wifDeHex(
+    mut env: JNIEnv, _c: JClass, jhex: JString,
+) -> jstring {
+    let mut h = jstr(&mut env, &jhex);
+    if let Some(s) = h.strip_prefix("0x") { h = s.to_string(); }
+    let k = match hex32(&h) { Some(k) if ec::scalar::seckey_valida(&k) => k, _ => return ret(&env, "") };
+    let comp = encoding::wif_encode(&k, true, false);
+    let uncomp = encoding::wif_encode(&k, false, false);
+    ret(&env, &format!("{comp}|{uncomp}"))
+}
+
+/// WIF (mainnet) → privada hex (64), o "" si el WIF no es válido.
+#[no_mangle]
+pub extern "system" fn Java_com_hunter_btc_HunterEngine_hexDeWif(
+    mut env: JNIEnv, _c: JClass, jwif: JString,
+) -> jstring {
+    let w = jstr(&mut env, &jwif);
+    match encoding::wif_decode(&w, false) {
+        Some((k, _)) => ret(&env, &a_hex(&k)),
+        None => ret(&env, ""),
+    }
+}

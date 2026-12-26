@@ -1752,24 +1752,6 @@ Java_com_hunter_btc_HunterEngine_direccionesDe(JNIEnv *env,jobject,jstring jin){
     return env->NewStringUTF(r.c_str());
 }
 
-/* Pública comprimida (66 hex) de una privada hex, o "". */
-JNIEXPORT jstring JNICALL
-Java_com_hunter_btc_HunterEngine_pubDeHex(JNIEnv *env,jobject,jstring jhex){
-    const char *hx=env->GetStringUTFChars(jhex,nullptr); std::string h=hx?hx:""; if(hx) env->ReleaseStringUTFChars(jhex,hx);
-    if(h.size()!=64) return env->NewStringUTF("");
-    LimpiaCadena lh{&h};
-    uint8_t k[32]; LimpiaT<uint8_t[32]> lk{&k};
-    for(int i=0;i<32;i++){ int a=-1,b=-1; char c1=tolower(h[i*2]),c2=tolower(h[i*2+1]);
-        if(c1>='0'&&c1<='9')a=c1-'0'; else if(c1>='a'&&c1<='f')a=c1-'a'+10;
-        if(c2>='0'&&c2<='9')b=c2-'0'; else if(c2>='a'&&c2<='f')b=c2-'a'+10;
-        if(a<0||b<0) return env->NewStringUTF(""); k[i]=(uint8_t)((a<<4)|b); }
-    secp256k1_context *ctx=secp256k1_context_create(SECP256K1_CONTEXT_SIGN);
-    std::string out="";
-    if(secp256k1_ec_seckey_verify(ctx,k)){ uint8_t p33[33]; get_pub33(ctx,k,p33);
-        char hex[67]; for(int i=0;i<33;i++) snprintf(hex+i*2,3,"%02x",p33[i]); out=hex; }
-    secp256k1_context_destroy(ctx);
-    return env->NewStringUTF(out.c_str());
-}
 
 /* Firma un hash de 32 bytes (hex) con una privada hex → firma DER (hex, sin el
  * byte de sighash). Para firmar PSBT. */
@@ -2041,37 +2023,6 @@ Java_com_hunter_btc_HunterEngine_bip38GenerarCifrada(JNIEnv *env,jobject,jstring
     return env->NewStringUTF(res.c_str());
 }
 
-/* De una privada hex (64) a sus dos WIF: comprimida | sin comprimir. */
-JNIEXPORT jstring JNICALL
-Java_com_hunter_btc_HunterEngine_wifDeHex(JNIEnv *env,jobject,jstring jhex){
-    const char *hex=env->GetStringUTFChars(jhex,nullptr);
-    std::string h=hex?hex:""; if(hex) env->ReleaseStringUTFChars(jhex,hex);
-    if(h.rfind("0x",0)==0) h=h.substr(2);
-    if(h.size()!=64) return env->NewStringUTF("");
-    uint8_t k[32];
-    for(int i=0;i<32;i++){ int a=-1,b=-1; char c1=tolower(h[i*2]),c2=tolower(h[i*2+1]);
-        if(c1>='0'&&c1<='9')a=c1-'0'; else if(c1>='a'&&c1<='f')a=c1-'a'+10;
-        if(c2>='0'&&c2<='9')b=c2-'0'; else if(c2>='a'&&c2<='f')b=c2-'a'+10;
-        if(a<0||b<0) return env->NewStringUTF(""); k[i]=(uint8_t)((a<<4)|b); }
-    secp256k1_context *ctx=secp256k1_context_create(SECP256K1_CONTEXT_SIGN);
-    bool okk=secp256k1_ec_seckey_verify(ctx,k)!=0; secp256k1_context_destroy(ctx);
-    if(!okk) return env->NewStringUTF("");
-    char wc[60]={0}; pk_to_wif(k,wc);                       // comprimida (sufijo 0x01)
-    uint8_t v[33]; v[0]=0x80; memcpy(v+1,k,32); char wu[60]={0}; b58enc(v,33,wu,60); // sin comprimir
-    std::string r=std::string(wc)+"|"+wu;
-    return env->NewStringUTF(r.c_str());
-}
-
-/* De un WIF a su privada en hex (64), o "" si el WIF no vale. */
-JNIEXPORT jstring JNICALL
-Java_com_hunter_btc_HunterEngine_hexDeWif(JNIEnv *env,jobject,jstring jwif){
-    const char *w=env->GetStringUTFChars(jwif,nullptr);
-    std::string s=w?w:""; if(w) env->ReleaseStringUTFChars(jwif,w);
-    uint8_t k[32];
-    if(!wif_decode(s.c_str(),k)) return env->NewStringUTF("");
-    char out[65]; for(int i=0;i<32;i++) snprintf(out+i*2,3,"%02x",k[i]);
-    return env->NewStringUTF(out);
-}
 
 /* Recuperación por nonce reutilizado. Dadas dos firmas (misma r) con sus s y
  * sus hashes de mensaje z, despeja la privada:

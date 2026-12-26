@@ -5,3 +5,4 @@
 #![allow(dead_code)] // cimiento EC; los bloques siguientes cablean cada función a JNI
 pub mod field;
 pub mod group;
+pub mod scalar;
