@@ -5,6 +5,7 @@ use super::cabecera::dsha;
 use super::lector::Lector;
 use super::R;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct EntradaTx {
     pub txid: [u8; 32],
     pub vout: u32,

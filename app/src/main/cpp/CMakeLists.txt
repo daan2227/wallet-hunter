@@ -42,9 +42,6 @@ target_compile_options(secp256k1 PRIVATE
 )
 
 add_library(hunter_jni SHARED hunter_jni.cpp
-        ligero_jni.cpp
-        mnemonic.cpp
-        bip32.cpp
         gpu/gpu_jni.cpp
         minero_jni.cpp
         sha512.cpp

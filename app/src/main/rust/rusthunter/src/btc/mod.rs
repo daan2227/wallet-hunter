@@ -19,6 +19,8 @@ pub mod gcs;
 pub mod cadena;
 pub mod almacen;
 pub mod p2p;
+pub mod sincro;
+pub mod jni;
 
 /// Error de parseo/protocolo (equivale a los std::runtime_error/ErrP2P del C++).
 pub type R<T> = Result<T, String>;
