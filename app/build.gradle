@@ -44,6 +44,12 @@ android {
             version "3.22.1"
         }
     }
+    // Migración a Rust: el crate app/src/main/rust/rusthunter produce
+    // librusthunter.so (tarea cargoBuildRust, cargo-ndk) y se empaqueta junto al
+    // libhunter_jni.so de C++. Cada símbolo JNI portado vive en un solo .so.
+    sourceSets {
+        main { jniLibs.srcDirs += ["$buildDir/rustJniLibs"] }
+    }
     // Firma de release. El keystore real nunca se versiona: el workflow lo
     // materializa desde el secret RELEASE_KEYSTORE_B64 en app/release.keystore.
     // Si no está (build local, o secrets sin configurar) se cae al debug.keystore
@@ -106,6 +112,18 @@ android {
             minifyEnabled false
         }
     }
+}
+// ── Migración a Rust ────────────────────────────────────────────────────────
+// Compila el crate Rust (app/src/main/rust/rusthunter) a librusthunter.so para
+// arm64 con cargo-ndk, dejándolo en build/rustJniLibs (añadido a jniLibs arriba).
+// Requisitos (los pone la CI): rustup target add aarch64-linux-android y cargo-ndk.
+tasks.register('cargoBuildRust', Exec) {
+    workingDir file("src/main/rust/rusthunter")
+    environment 'ANDROID_NDK_HOME', android.ndkDirectory
+    commandLine 'cargo', 'ndk', '-t', 'arm64-v8a', '-o', "$buildDir/rustJniLibs", 'build', '--release'
+}
+tasks.configureEach { task ->
+    if (task.name == 'preBuild') task.dependsOn 'cargoBuildRust'
 }
 dependencies {
     implementation 'com.android.ndk.thirdparty:openssl:1.1.1l-beta-1'

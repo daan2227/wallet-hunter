@@ -31,3 +31,6 @@ app/src/main/jniLibs/
 
 # Capturas para la revisión de impeccable: pueden mostrar semillas y direcciones. Nunca al repo.
 .impeccable/review/
+
+# Rust (motor migrado): artefactos de compilación
+app/src/main/rust/**/target/

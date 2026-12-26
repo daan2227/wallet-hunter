@@ -1,7 +1,15 @@
 package com.hunter.btc
 
 object HunterEngine {
-    init { System.loadLibrary("hunter_jni") }
+    init {
+        System.loadLibrary("hunter_jni")
+        // Motor en Rust (migración incremental): los símbolos JNI ya portados
+        // viven aquí, no en libhunter_jni.so. Ver app/src/main/rust/rusthunter.
+        System.loadLibrary("rusthunter")
+    }
+
+    /** Prueba del canal Rust↔JNI (implementado en librusthunter.so). */
+    external fun rustPing(): String
 
     /**
      * Contexto de la app, para que [alHallar] pueda abrir el baúl. Lo fijan

@@ -222,6 +222,26 @@ jobs:
         echo "$KEYSTORE_B64" | base64 -d > app/release.keystore
         echo "Using release keystore from secrets."
 
+    # Rust para el motor migrado: el build de Gradle (tarea cargoBuildRust) compila
+    # app/src/main/rust/rusthunter a librusthunter.so con cargo-ndk. El runner ya
+    # trae rustup/cargo; sólo falta el target de Android y cargo-ndk. Va sin condición
+    # porque tanto las pruebas JVM como assembleRelease disparan esa tarea.
+    - name: Caché de cargo-ndk
+      uses: actions/cache@v4
+      with:
+        path: ~/.cargo/bin/cargo-ndk
+        key: cargo-ndk-4
+    - name: Rust para Android (motor migrado)
+      run: |
+        rustup target add aarch64-linux-android
+        command -v cargo-ndk >/dev/null || cargo install cargo-ndk --locked
+        cargo ndk --version
+
+    # Pruebas de host del motor Rust (equivalente a tools/ec-harness para el C++):
+    # verifican bit a bit cada bloque portado contra sus vectores de referencia.
+    - name: Banco del motor Rust (cargo test)
+      run: cargo test --manifest-path app/src/main/rust/rusthunter/Cargo.toml
+
     # Pruebas JVM de Lattice.kt (el ataque de retícula de verdad, no su
     # réplica en Python) y las demás: corren si cambia el código de la app, sus
     # pruebas o los ficheros de Gradle.
