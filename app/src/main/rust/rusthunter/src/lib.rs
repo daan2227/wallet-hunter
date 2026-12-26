@@ -23,6 +23,7 @@ mod bsgs;
 mod kangaroo;
 mod recovery;
 mod minero;
+mod btc;
 mod ecops;
 mod bip39_words;
 mod bip39;
