@@ -2480,7 +2480,7 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
                 }
                 if (!ok) {
                     /* kangarooStart exige que el extremo superior del rango tenga al
-                     * menos 8 bits (`if(bits<8) return JNI_FALSE` en hunter_jni.cpp).
+                     * menos 8 bits (`if bits < 8 { return 0 }` en kangaroo.rs).
                      * Para el puzzle N ese extremo es 2^N-1, o sea N bits: del #1 al #7
                      * Kangaroo NO puede arrancar nunca. Y son justo los primeros que uno
                      * prueba, así que decir sólo "no se pudo" manda a buscar una avería

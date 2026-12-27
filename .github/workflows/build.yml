@@ -27,45 +27,24 @@ jobs:
         # scripts). Sólo "Publish APK" lo necesita, y lo recibe por GH_TOKEN.
         persist-credentials: false
 
-    # ¿Toca este push el motor o sus pruebas?
+    # ¿Toca este push algo que haya que volver a probar?
     #
-    # Los dos bancos se llevan unos 2,5 de los ~5,5 minutos de la compilación,
-    # y la mayoría de los commits son de pantallas, que no pueden romper el
-    # motor. Se pasan si cambia algo de app/src/main/cpp/ (el motor, la GPU),
-    # de tools/ec-harness/ (las pruebas) o este mismo fichero. Ante la duda
-    # —primer push de una rama, commit anterior que no está, lanzado a mano—
-    # se pasan: saltarse una prueba que tocaba es peor que perder dos minutos.
-    - name: ¿Toca el motor?
+    # El motor nativo está en Rust (app/src/main/rust/rusthunter) y su banco
+    # (cargo test) corre SIEMPRE, más abajo y sin condición. Aquí sólo se decide
+    # si hace falta la retícula (Python, valida el algoritmo de Lattice.kt) y las
+    # pruebas JVM. Ante la duda —primer push de una rama, commit anterior que no
+    # está, lanzado a mano— se pasan.
+    - name: ¿Qué probar?
       id: motor
       run: |
         ANTES="${{ github.event.before }}"
         if [ "${{ github.event_name }}" != "push" ] || [ -z "$ANTES" ] \
            || [ "$ANTES" = "0000000000000000000000000000000000000000" ] \
            || ! git cat-file -e "$ANTES^{commit}" 2>/dev/null; then
-          echo "cambia=1" >> "$GITHUB_OUTPUT"; echo "arm=1" >> "$GITHUB_OUTPUT"
-          echo "gpu=1" >> "$GITHUB_OUTPUT"; echo "lattice=1" >> "$GITHUB_OUTPUT"; echo "jvm=1" >> "$GITHUB_OUTPUT"
+          echo "lattice=1" >> "$GITHUB_OUTPUT"; echo "jvm=1" >> "$GITHUB_OUTPUT"
           echo "Sin commit anterior: se pasan los bancos."; exit 0
         fi
         CAMBIOS=$(git diff --name-only "$ANTES" "${{ github.sha }}")
-        # El banco ARM64 (qemu) cuesta instalar un compilador cruzado: solo
-        # cuando cambia algo que tiene codigo propio de ARM64.
-        if echo "$CAMBIOS" | grep -qE '(sha512|fe_arm64|jac_batch|restasuma|sha256_ripemd160|sha256_hw|hash160x4|escaner_raw|pbkdf2|arm64\.sh|build\.yml)'; then
-          echo "arm=1" >> "$GITHUB_OUTPUT"
-        else
-          echo "arm=0" >> "$GITHUB_OUTPUT"
-        fi
-        if echo "$CAMBIOS" | grep -qE '^(app/src/main/cpp/|tools/ec-harness/|\.github/workflows/)'; then
-          echo "cambia=1" >> "$GITHUB_OUTPUT"; echo "Toca el motor o sus pruebas: se pasan los bancos."
-        else
-          echo "cambia=0" >> "$GITHUB_OUTPUT"; echo "No toca el motor: se saltan los bancos."
-        fi
-        # La GPU sólo cuando cambia su código, o el kangaroo.h que incluye su
-        # banco. Un cambio de pantallas no la despierta.
-        if echo "$CAMBIOS" | grep -qE '(app/src/main/cpp/gpu/|app/src/main/cpp/kangaroo\.h|app/src/main/cpp/jac_batch\.h|tools/ec-harness/gpu_kangaroo|\.github/workflows/build\.yml)'; then
-          echo "gpu=1" >> "$GITHUB_OUTPUT"
-        else
-          echo "gpu=0" >> "$GITHUB_OUTPUT"
-        fi
         # La reticula es Python y valida el algoritmo que usa Lattice.kt: sólo
         # se lanza si cambia ese código o su validador.
         if echo "$CAMBIOS" | grep -qE '(app/src/main/java/|app/src/test/|tools/ec-harness/lattice_hnp\.py|\.github/workflows/build\.yml)'; then
@@ -81,61 +60,11 @@ jobs:
           echo "jvm=0" >> "$GITHUB_OUTPUT"
         fi
 
-    # El banco de pruebas, ANTES de compilar nada.
-    #
-    # Compila las cabeceras REALES del motor (kangaroo.h, ec.h) como binarios de
-    # escritorio y las pone a prueba: logaritmos discretos con la respuesta
-    # conocida, la invariante de que un canguro está donde dice su distancia, el
-    # coste en raíces de W con un techo, el ida y vuelta de la tabla por disco y
-    # por red. Tarda un minuto.
-    #
-    # Estaba escrito y no lo ejecutaba nadie más que yo a mano, o sea que no
-    # vigilaba nada entre sesiones. Y lo que hay que vigilar es justo lo que se
-    # coló así: la tabla de saltos guardaba el salto 63 como cero, el motor no
-    # podía encontrar nada en el #140 y compilaba en verde igual.
-    #
-    # Va primero a propósito. Si el motor está roto esto falla en un minuto, en
-    # vez de después de cruzar Go y montar el APK entero — que con los minutos
-    # contados de un repositorio privado es la diferencia entre poder seguir
-    # compilando y no.
-    - name: Banco de pruebas del motor
-      if: steps.motor.outputs.cambia == '1'
-      run: |
-        # reparto mide PBKDF2 y direcciones usa el hash, los dos con OpenSSL.
-        # La imagen de ubuntu lo trae, pero si algun dia dejara de traerlo esto
-        # tumbaria la compilacion entera por una cabecera que falta.
-        sudo apt-get install -y libssl-dev 2>/dev/null || true
-        tools/ec-harness/run.sh
-
     # Reticula (HNP + LLL): recupera la clave de 18 de 18 firmas con nonces
-    # cortos. Va aparte del banco del motor para que cambiar Lattice.kt lo
-    # active aunque no toque el motor. Python puro, unos 7 s.
+    # cortos. Valida el algoritmo de Lattice.kt. Python puro, unos 7 s.
     - name: Banco de la reticula (HNP + LLL)
       if: steps.motor.outputs.lattice == '1'
       run: python3 -I tools/ec-harness/lattice_hnp.py
-
-    # Kangaroo en la GPU, con Vulkan por software (lavapipe): comprueba que
-    # cada punto distinguido que devuelve el shader esta donde dice su
-    # distancia y que resuelve claves conocidas SOLO con la GPU. El ritmo de
-    # aqui no dice nada del movil; la exactitud si.
-    - name: Banco de la GPU (Vulkan por software)
-      if: steps.motor.outputs.gpu == '1'
-      run: |
-        sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan-dev > /dev/null
-        cd tools/ec-harness
-        g++ -O2 -o gpu_kangaroo gpu_kangaroo.cpp -lvulkan -lpthread
-        ./gpu_kangaroo
-
-    # fe_mul en ensamblador y SHA-256/SHA-512 con las instrucciones del
-    # procesador: la CI es x86, asi que con qemu. Tambien que un procesador SIN
-    # SHA-512 se quede en software en vez de cerrarse la app.
-    - name: Banco ARM64 (qemu)
-      if: steps.motor.outputs.arm == '1'
-      run: |
-        # Sin update el índice de la imagen puede apuntar a paquetes ya retirados (404).
-        sudo apt-get update -qq > /dev/null
-        sudo apt-get install -y --no-install-recommends g++-aarch64-linux-gnu qemu-user > /dev/null
-        tools/ec-harness/arm64.sh
 
     - uses: actions/setup-java@v4
       with:
@@ -144,58 +73,24 @@ jobs:
 
     # El NDK pesa ~1 GB y su descarga ha fallado a veces sin motivo (un
     # sdkmanager que se corta). Se cachea por versión: en las compilaciones
-    # siguientes no se vuelve a bajar nada.
+    # siguientes no se vuelve a bajar nada. Lo usa cargo-ndk para compilar
+    # librusthunter.so (ya no hay CMake: el motor C++ se retiró).
     - name: Ruta del SDK de Android
       id: sdk
       run: echo "ruta=$ANDROID_SDK_ROOT" >> "$GITHUB_OUTPUT"
 
-    - name: Caché del NDK y CMake
+    - name: Caché del NDK
       id: ndk-cache
       uses: actions/cache@v4
       with:
-        path: |
-          ${{ steps.sdk.outputs.ruta }}/ndk/25.1.8937393
-          ${{ steps.sdk.outputs.ruta }}/cmake/3.22.1
-        key: ndk-25.1.8937393-cmake-3.22.1
+        path: ${{ steps.sdk.outputs.ruta }}/ndk/25.1.8937393
+        key: ndk-25.1.8937393
 
     - name: Install NDK
       if: steps.ndk-cache.outputs.cache-hit != 'true'
       run: |
         echo "y" | $ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager \
-          "ndk;25.1.8937393" "cmake;3.22.1"
-
-    # Versión FIJA de secp256k1, comprobada por su commit. Antes se clonaba
-    # master tal cual: el APK, que deriva claves y firma, llevaba el código
-    # que hubiera ese día en upstream, y dos compilaciones del mismo commit
-    # podían salir con criptografía distinta. Para subir de versión se cambian
-    # las dos líneas a la vez (etiqueta y su commit).
-    - name: Clone and configure secp256k1
-      env:
-        SECP_TAG: v0.8.0
-        SECP_COMMIT: 6e2c8bc4ecdc6e71dbe7a368f360d8d453ce435d
-      run: |
-        cd app/src/main/cpp
-        git clone --depth=1 --branch "$SECP_TAG" https://github.com/bitcoin-core/secp256k1.git
-        cd secp256k1
-        test "$(git rev-parse HEAD)" = "$SECP_COMMIT" || { echo "::error::secp256k1 $SECP_TAG is not commit $SECP_COMMIT"; exit 1; }
-        echo "=== Checking precomputed files ==="
-        ls src/precomputed_ecmult.c 2>/dev/null && echo "OK precomputed_ecmult.c" || echo "MISSING precomputed_ecmult.c"
-        ls src/precomputed_ecmult_gen.c 2>/dev/null && echo "OK precomputed_ecmult_gen.c" || echo "MISSING precomputed_ecmult_gen.c"
-        # Generar tablas si faltan
-        if [ ! -f "src/precomputed_ecmult.c" ]; then
-          echo "Generating precomputed tables..."
-          sudo apt-get install -y gcc make 2>/dev/null || true
-          gcc -o gen_precomputed_ecmult             src/gen_ecmult_static_pre_g.c             -I. -Isrc             -DSECP256K1_BUILD             -DUSE_FIELD_5x52             -DUSE_SCALAR_4x64 2>/dev/null || true
-          ./gen_precomputed_ecmult > src/precomputed_ecmult.c 2>/dev/null || true
-        fi
-
-    # Lo que necesita el secp256k1 que se acaba de clonar: la recuperacion de
-    # frases entera (PBKDF2, BIP32, direcciones) contra frases y direcciones
-    # conocidas, y el escaner de claves (cada clave publica que prueba es la de
-    # la privada que guardaria si coincidiera).
-    - name: Banco de la recuperacion y el escaner
-      if: steps.motor.outputs.cambia == '1'
-      run: tools/ec-harness/con_secp.sh app/src/main/cpp/secp256k1
+          "ndk;25.1.8937393"
 
     # Bip39Words.kt ya NO se genera aquí: se descargaba de master de otro
     # repositorio, sin comprobar nada, y sustituía a la lista revisada. Una
