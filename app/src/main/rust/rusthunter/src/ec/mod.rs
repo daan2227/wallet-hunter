@@ -4,6 +4,7 @@
 //! oficiales (k·G) y, en bloques posteriores, BIP32/BIP340/BIP352.
 #![allow(dead_code)] // cimiento EC; los bloques siguientes cablean cada función a JNI
 pub mod field;
+pub mod field5;
 pub mod group;
 pub mod scalar;
 pub mod ecdsa;

@@ -58,6 +58,26 @@ fn bench() {
         mops("field::inv", 200_000, || { x = f::inv(black_box(&x)); });
     }
 
+    // Cuerpo 5×52 (candidato). Las conversiones quedan FUERA del bucle: medimos la
+    // operación pura, como se usará dentro del grupo (Jp lleva Fe5 entre operaciones).
+    {
+        use crate::ec::field5 as f5;
+        let a5 = f5::to5(&a);
+        let b5 = f5::to5(&b);
+        {
+            let mut x = a5;
+            mops("field5::mul5", 20_000_000, || { x = f5::mul5(black_box(&x), black_box(&b5)); });
+        }
+        {
+            let mut x = a5;
+            mops("field5::sqr5", 20_000_000, || { x = f5::sqr5(black_box(&x)); });
+        }
+        {
+            let mut x = a5;
+            mops("field5::add5", 50_000_000, || { x = f5::add5(black_box(&x), black_box(&b5)); });
+        }
+    }
+
     // Grupo (coordenadas Jacobianas)
     let g = group::mul_g_be(&{ let mut k = [0u8; 32]; k[31] = 7; k });
     {
