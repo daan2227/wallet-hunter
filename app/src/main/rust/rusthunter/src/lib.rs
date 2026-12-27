@@ -31,6 +31,8 @@ mod sweep;
 mod warpwallet;
 mod weak;
 mod gpu;
+#[cfg(test)]
+mod bench;
 
 use jni::objects::{JClass, JString};
 use jni::sys::{jboolean, jint, jlong, jstring};

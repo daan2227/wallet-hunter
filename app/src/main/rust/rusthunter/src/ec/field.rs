@@ -130,7 +130,11 @@ pub fn mul(a: &Fe, b: &Fe) -> Fe {
     reduce8(&mut t)
 }
 
-/// Cuadrado modular. (Correctness-first: a*a; una versión diagonal más rápida puede venir luego.)
+/// Cuadrado modular. Se deja como `mul(a,a)`: un Comba dedicado (10 multiplicaciones
+/// de limbs en vez de 16) se midió y NO gana en 4×64, porque LLVM ya compila la
+/// multiplicación escolar a cadenas de acarreo casi óptimas y la simetría del
+/// cuadrado alarga la dependencia serial del acumulador. El cuadrado dedicado sólo
+/// rinde con la representación 5×52. Ver banco en `src/bench.rs`.
 #[inline]
 pub fn sqr(a: &Fe) -> Fe { mul(a, a) }
 
