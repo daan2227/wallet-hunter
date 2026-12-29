@@ -1,0 +1,19 @@
+# Prototipo AISLADO para medir el coste del "recovery L[1/2,2]" (part3 del zip) frente a BSGS.
+# No tiene que ver con la app: no es workspace de rusthunter, no entra en el APK, sin dependencias.
+[package]
+name = "lhalf2-probe"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "lhalf2-probe"
+path = "src/main.rs"
+
+# [workspace] vacío: evita que un Cargo.toml padre lo absorba.
+[workspace]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
