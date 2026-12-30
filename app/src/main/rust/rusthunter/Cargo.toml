@@ -9,6 +9,17 @@ description = "Motor nativo de Hunter en Rust (migración incremental desde C++)
 name = "rusthunter"
 crate-type = ["cdylib", "rlib"]
 
+# Binario de medición para el teléfono (ARM). Sólo se compila con --features bench,
+# así que el build normal del APK (sin el feature) lo ignora y el .so no cambia.
+[[bin]]
+name = "bench_android"
+path = "src/bin/bench_android.rs"
+required-features = ["bench"]
+
+[features]
+# Expone crate::bench::run() y habilita el binario bench_android. Apagado por defecto.
+bench = []
+
 [dependencies]
 jni = "0.21"
 # Hashes/KDF puros (RustCrypto), auditados y sin OpenSSL. Para WarpWallet y bloques posteriores.

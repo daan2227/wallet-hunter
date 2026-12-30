@@ -31,8 +31,10 @@ mod sweep;
 mod warpwallet;
 mod weak;
 mod gpu;
-#[cfg(test)]
-mod bench;
+// Banco de medición: en tests del host (x86) y, con --features bench, en el
+// binario `bench_android` (ARM). Nunca entra en el .so del APK (feature apagado).
+#[cfg(any(test, feature = "bench"))]
+pub mod bench;
 
 use jni::objects::{JClass, JString};
 use jni::sys::{jboolean, jint, jlong, jstring};

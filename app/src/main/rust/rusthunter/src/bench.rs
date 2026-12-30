@@ -7,6 +7,10 @@
 //!     cargo test --release --lib bench -- --nocapture --ignored
 //!
 //! Va marcado `#[ignore]` para que `cargo test` normal (correctitud) no lo arrastre.
+//!
+//! En el teléfono (ARM, que es donde corre el motor) se mide con el binario
+//! `bench_android` (ver tools/bench-android/README). La lógica es la misma
+//! `run()`; aquí sólo la envuelve un `#[test]` para el host x86.
 
 use crate::ec::field::{self as f, Fe};
 use crate::ec::group;
@@ -34,7 +38,11 @@ fn mops(nombre: &str, iters: u64, mut op: impl FnMut()) {
 
 #[test]
 #[ignore]
-fn bench() {
+fn bench() { run(); }
+
+/// Cuerpo del banco de medición. Público para poder llamarlo desde el binario
+/// `bench_android` (cross-compilado a ARM) además de desde el test del host.
+pub fn run() {
     let mut s = 0x243F6A8885A308D3u64;
     let a = fe_azar(&mut s);
     let b = fe_azar(&mut s);
