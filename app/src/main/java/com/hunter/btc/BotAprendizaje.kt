@@ -11,7 +11,7 @@ package com.hunter.btc
  *    que pasa al shortear contra una tendencia alcista.
  */
 object BotAprendizaje {
-    class Cierre(val largo: Boolean, val pnl: Double, val t: Long = 0)
+    class Cierre(val largo: Boolean, val pnl: Double, val t: Long = 0, val botId: Long = 0)
     class Ajuste(val umbralMin: Int, val permitirLargo: Boolean, val permitirCorto: Boolean, val razon: String)
 
     /**
@@ -58,9 +58,22 @@ object BotAprendizaje {
         }.toSet()
     }
 
-    /** Operaciones cerradas del bot [simbolo] desde [creado] (más antigua primero), para alimentar [ajustar]. */
-    fun cierresDe(historial: List<Simulador.Operacion>, simbolo: String, creado: Long): List<Cierre> =
+    /**
+     * Operaciones cerradas del bot [simbolo] desde [creado] (más antigua primero), para alimentar [ajustar].
+     *
+     * Con [botId] != 0 descarta los cierres que pertenecen a OTRO bot. Emparejar sólo por
+     * símbolo mezclaba histórico ajeno: no hay guarda entre TIPOS de bot, así que un bot
+     * de rejilla de futuros y un bot IA pueden convivir en la misma moneda, y los cierres
+     * del primero ("Grid long 5x"…) entraban en el aprendizaje del segundo.
+     *
+     * Los registros sin dueño (botId 0: histórico anterior al campo, backups antiguos y
+     * operaciones hechas a mano) se siguen aceptando, para no borrar el histórico al
+     * actualizar. Es decir: esto aísla a los bots entre sí, no de tus propias operaciones
+     * manuales sobre la misma moneda.
+     */
+    fun cierresDe(historial: List<Simulador.Operacion>, simbolo: String, creado: Long, botId: Long = 0L): List<Cierre> =
         historial.filter { it.mercado == Simulador.Mercado.FUT && it.simbolo == simbolo && it.t >= creado &&
-                !it.lado.startsWith("Open") && it.salida > 0 && !it.motivo.contains("partial") && !it.motivo.startsWith("Close ") }
-            .map { Cierre(it.lado.contains("Long", true), it.pnl, it.t) }
+                !it.lado.startsWith("Open") && it.salida > 0 && !it.motivo.contains("partial") && !it.motivo.startsWith("Close ") &&
+                (botId == 0L || it.botId == 0L || it.botId == botId) }
+            .map { Cierre(it.lado.contains("Long", true), it.pnl, it.t, it.botId) }
 }

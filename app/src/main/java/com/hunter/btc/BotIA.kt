@@ -32,17 +32,31 @@ object BotIA {
     @Volatile private var sesgoCache = 0
     @Volatile private var sesgoFuerteCache = false
     @Volatile private var sesgoCacheT = 0L
+    /** La lectura cacheada salió de la red de verdad (false = la última falló). */
+    @Volatile private var sesgoOkCache = false
+    /** Validez de una lectura buena (10 min) y reintento tras un fallo de red (1 min). */
+    private const val TTL_OK = 600L
+    private const val TTL_ERR = 60L
     /** Régimen del mercado: suma de la tendencia de BTC en 4h y diario, acotada a −1/0/+1. */
     fun sesgoMercado(ahora: Long = System.currentTimeMillis() / 1000): Int { calcularSesgo(ahora); return sesgoCache }
     /** true si BTC está claramente alineado (4h y diario coinciden): no conviene operar en contra. */
     fun sesgoFuerte(ahora: Long = System.currentTimeMillis() / 1000): Boolean { calcularSesgo(ahora); return sesgoFuerteCache }
-    /** Último régimen calculado, SIN red (para la pantalla): null si aún no se ha calculado. */
-    fun sesgoEnCache(): Pair<Int, Boolean>? = if (sesgoCacheT > 0) sesgoCache to sesgoFuerteCache else null
-    /** Solo tests: fija el régimen en caché (con [t] = 0 lo borra). */
-    internal fun fijarSesgo(sesgo: Int, fuerte: Boolean, t: Long) { sesgoCache = sesgo; sesgoFuerteCache = fuerte; sesgoCacheT = t }
+    /**
+     * true si el régimen que se devuelve viene de una lectura real. Con false NO se sabe
+     * cuál es el régimen (falló la red): eso NO es lo mismo que "mercado lateral", que es
+     * una lectura legítima con sesgo 0, y quien decide abrir posiciones debe distinguirlo.
+     */
+    fun sesgoConocido(ahora: Long = System.currentTimeMillis() / 1000): Boolean { calcularSesgo(ahora); return sesgoOkCache }
+    /** Último régimen leído de verdad, SIN red (para la pantalla): null si no hay lectura buena. */
+    fun sesgoEnCache(): Pair<Int, Boolean>? = if (sesgoCacheT > 0 && sesgoOkCache) sesgoCache to sesgoFuerteCache else null
+    /** Solo tests: fija el régimen en caché (con [t] = 0 lo borra; [ok] = false simula un fallo de red). */
+    internal fun fijarSesgo(sesgo: Int, fuerte: Boolean, t: Long, ok: Boolean = true) {
+        sesgoCache = sesgo; sesgoFuerteCache = fuerte; sesgoCacheT = t; sesgoOkCache = ok && t > 0L
+    }
     private fun calcularSesgo(ahora: Long) {
-        if (sesgoCacheT > 0 && ahora - sesgoCacheT < 600) return
-        sesgoCacheT = ahora
+        // tras un fallo se reintenta en 1 min, no en 10: si no, un corte de red dejaba el bot
+        // multi sin abrir durante diez minutos enteros.
+        if (sesgoCacheT > 0 && ahora - sesgoCacheT < (if (sesgoOkCache) TTL_OK else TTL_ERR)) return
         try {
             val btc = Mercado.Activo(Mercado.Tipo.CRYPTO, "BTC", "BTC")
             val t4 = AnalisisIA.tendenciaTF(Mercado.velas(btc, "4h", 220))
@@ -50,7 +64,14 @@ object BotIA {
             val s = t4 + td
             sesgoCache = if (s > 0) 1 else if (s < 0) -1 else 0
             sesgoFuerteCache = t4 != 0 && t4 == td          // 4h y diario coinciden y no son laterales
-        } catch (e: Throwable) { sesgoCache = 0; sesgoFuerteCache = false }
+            sesgoOkCache = true
+        } catch (e: Throwable) {
+            // Falló la red: el régimen queda DESCONOCIDO. Antes se guardaba 0 ("lateral") y el
+            // bot multi avisaba de un mercado lateral que nadie había medido. Se conserva el
+            // último valor por si sirve de sesgo, pero marcado como no fiable.
+            sesgoOkCache = false
+        }
+        sesgoCacheT = ahora
     }
 
     /** Qué bots IA toca revisar ahora (hilo de la UI: lee el simulador). */
@@ -64,7 +85,7 @@ object BotIA {
             val px = sim.precios[b.clave] ?: 0.0
             val posDir = pos?.let { if (it.long) 1 else -1 } ?: 0
             val pnlPct = if (pos != null && px > 0 && b.importe > 0) pos.pnl(px) / b.importe * 100 else 0.0
-            val cierres = BotAprendizaje.cierresDe(sim.historial, b.simbolo, b.creado).takeLast(15)
+            val cierres = BotAprendizaje.cierresDe(sim.historial, b.simbolo, b.creado, b.id).takeLast(15)
             val netPct = if (b.importe > 0) cierres.sumOf { it.pnl } / b.importe * 100 else 0.0
             Tarea(b.id, b.clave, activo, b.iv, b.ultVela, b.modo, posDir, pnlPct, b.apalMax,
                 cierres.size, cierres.count { it.pnl > 0 }, netPct)
@@ -192,7 +213,7 @@ object BotIA {
             // aprendizaje de pesos: si la posición de una entrada registrada ya se cerró, actualiza con su resultado
             if (bot != null && bot.posId == 0L && entradaFactores.containsKey(bot.id)) {
                 val (fac, dEntrada) = entradaFactores.remove(bot.id)!!
-                BotAprendizaje.cierresDe(sim.historial, bot.simbolo, bot.creado).lastOrNull()?.let {
+                BotAprendizaje.cierresDe(sim.historial, bot.simbolo, bot.creado, bot.id).lastOrNull()?.let {
                     val gano = it.pnl > 0
                     pesos = PesosFactores.actualizar(pesos, fac, gano).toMutableMap()
                     ModeloIA.entrenar(modelo, ModeloIA.rasgos(fac, dEntrada), gano)   // un paso de descenso de gradiente
@@ -202,7 +223,7 @@ object BotIA {
             if (bot != null && dir != 0 && s.factores.isNotEmpty())
                 conf = ModeloIA.confianzaAjustada(modelo, ModeloIA.rasgos(s.factores, dir), conf)   // reglas + modelo aprendido
             if (bot != null && dir != 0) {
-                val cierres = BotAprendizaje.cierresDe(sim.historial, bot.simbolo, bot.creado)
+                val cierres = BotAprendizaje.cierresDe(sim.historial, bot.simbolo, bot.creado, bot.id)
                 val aj = BotAprendizaje.ajustar(cierres, bot.umbral)
                 // enfriamiento: sin posición, si el último cierre de esta moneda fue pérdida y hace menos de
                 // [ENFRIAR_VELAS] velas, no reabrir. Se mide desde el cierre de la vela actual (antes se medía desde
@@ -248,7 +269,8 @@ object BotIA {
                      val enfriando: Set<String> = emptySet())
     class PlanMulti(val botId: Long, val retirar: List<Long>, val abrir: List<Triple<String, String, String>>, val velaStamp: Long,
                     val bloqueado: Boolean = false,
-                    /** régimen de BTC lateral: el escaneo no abre nada. */ val neutral: Boolean = false)
+                    /** régimen de BTC lateral: el escaneo no abre nada. */ val neutral: Boolean = false,
+                    /** no se pudo LEER el régimen (red): tampoco se abre, pero no es "lateral". */ val sinRegimen: Boolean = false)
 
     /**
      * Temporalidades del bot multi. 1m/5m quedan fuera: en backtests sobre 18 monedas (mercado alcista, bajista
@@ -292,12 +314,14 @@ object BotIA {
      */
     fun calcularMulti(tareas: List<TareaMulti>): List<PlanMulti> {
         if (tareas.isEmpty()) return emptyList()
-        val regimen by lazy { sesgoMercado() to sesgoFuerte() }    // red solo si de verdad hay que escanear
+        val regimen by lazy { Triple(sesgoMercado(), sesgoFuerte(), sesgoConocido()) }   // red solo si de verdad hay que escanear
         return tareas.map { k ->
             if (k.bloqueado) return@map PlanMulti(k.botId, k.hijosPlanos, emptyList(), k.velaStamp, bloqueado = true)
             val libres = (k.slots - k.ocupadas.size).coerceAtLeast(0)
             if (libres == 0) return@map PlanMulti(k.botId, k.hijosPlanos, emptyList(), k.velaStamp)
-            val (sesgo, _) = regimen
+            val (sesgo, _, conocido) = regimen
+            // sin lectura fiable del régimen no se abre, pero no se llama "lateral" a lo que no se ha medido
+            if (!conocido) return@map PlanMulti(k.botId, k.hijosPlanos, emptyList(), k.velaStamp, sinRegimen = true)
             // régimen de BTC lateral: no abrir nada nuevo (en lateral el bot multi perdía en todas las temporalidades)
             if (sesgo == 0) return@map PlanMulti(k.botId, k.hijosPlanos, emptyList(), k.velaStamp, neutral = true)
             val universo = (try { Mercado.movimientos() } catch (e: Throwable) { emptyList() })
@@ -307,7 +331,9 @@ object BotIA {
             if (universo.isEmpty()) return@map PlanMulti(k.botId, k.hijosPlanos, emptyList(), k.velaStamp)
             val minConf = umbralMulti(k.umbral, k.iv)
             val pool = java.util.concurrent.Executors.newFixedThreadPool(6)
-            val cands = universo.map { a -> pool.submit<Triple<Triple<String, String, String>, Int, Int>?> {
+            // try/finally: sin él, cualquier excepción entre crear el pool y el shutdown dejaba
+            // 6 hilos colgados por escaneo (en un móvil eso se acumula).
+            val cands = try { universo.map { a -> pool.submit<Triple<Triple<String, String, String>, Int, Int>?> {
                 val v = try { Mercado.velas(a, k.iv, if (esScalp(k.iv)) 201 else 251) } catch (e: Throwable) { emptyList() }
                 if (v.size < 61) return@submit null
                 val cerradas = v.dropLast(1)
@@ -320,13 +346,16 @@ object BotIA {
                 if (conf < minConf) return@submit null
                 Triple(Triple(a.clave, a.aJson(), a.simbolo), conf, dir)
             } }.mapNotNull { try { it.get(45, java.util.concurrent.TimeUnit.SECONDS) } catch (e: Exception) { null } }
-            pool.shutdown()
+            } finally { pool.shutdownNow() }   // shutdownNow: también corta las tareas que agotaron el plazo
             val abrir = cands.sortedByDescending { it.second }.take(libres).map { it.first }
             PlanMulti(k.botId, k.hijosPlanos, abrir, k.velaStamp)
         }
     }
 
     private val avisoNeutral = HashSet<Long>()
+    private val avisoSinRegimen = HashSet<Long>()
+    /** Solo tests: olvida qué avisos ya se emitieron (este objeto es un singleton entre tests). */
+    internal fun olvidarAvisos() { avisoNeutral.clear(); avisoSinRegimen.clear() }
 
     /** Aplica el escaneo (hilo de la UI): retira hijos planos y abre hijos en las mejores monedas. */
     fun aplicarMulti(sim: Simulador, planes: List<PlanMulti>): Boolean {
@@ -339,8 +368,14 @@ object BotIA {
             // aviso una sola vez por tramo lateral (no en cada vela)
             if (p.neutral && avisoNeutral.add(m.id)) sim.eventos.add("Multi-asset bot: BTC market regime is mixed — waiting for a clear trend before opening")
             if (!p.neutral) avisoNeutral.remove(m.id)
+            // no se pudo leer el régimen: decirlo tal cual, sin hacerlo pasar por mercado lateral
+            if (p.sinRegimen && avisoSinRegimen.add(m.id))
+                sim.eventos.add("Multi-asset bot: could not read the BTC market regime (no connection) — not opening until it is available")
+            if (!p.sinRegimen) avisoSinRegimen.remove(m.id)
             for ((clave, activo, simbolo) in p.abrir) { sim.crearHijoIA(m.id, clave, activo, simbolo, m.iv, m.importe, m.apalMax, umbralMulti(m.umbral, m.iv)); cambio = true }
-            m.ultVela = p.velaStamp
+            // sin lectura del régimen la vela NO se da por escaneada: así reintenta en cuanto vuelva
+            // la red (con el reintento corto de calcularSesgo) en vez de esperar a la vela siguiente.
+            if (!p.sinRegimen) m.ultVela = p.velaStamp
         }
         return cambio
     }

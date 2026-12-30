@@ -66,6 +66,12 @@ class Simulador {
                     /** Nota del diario (texto libre; las #etiquetas sirven para agrupar). */ var nota: String = "") {
         /** Cierres de futuros: duración (s) y MAE/MFE (% del precio de entrada, en contra / a favor). */
         var dur: Long = 0; var mae: Double = 0.0; var mfe: Double = 0.0
+        /**
+         * Bot IA dueño de la posición al cerrarse (0 = sin dueño, o registro anterior a
+         * este campo). Sin él, el aprendizaje emparejaba los cierres sólo por símbolo y
+         * dos bots sobre la misma moneda podían entrenar con el resultado del otro.
+         */
+        var botId: Long = 0
     }
 
     /**
@@ -370,14 +376,18 @@ class Simulador {
         return null
     }
 
-    /** Duración y MAE/MFE del último cierre de [p]. */
+    /** Duración, MAE/MFE y bot dueño del último cierre de [p]. */
     private fun metricas(p: Posicion, t: Long) {
         val h = historial.lastOrNull() ?: return
         val e = p.entrada.coerceAtLeast(1e-18)
         h.dur = (t - p.abierta).coerceAtLeast(0)
         if (p.long) { h.mfe = (p.maxP / e - 1) * 100; h.mae = (p.minP / e - 1) * 100 }
         else { h.mfe = (1 - p.minP / e) * 100; h.mae = (1 - p.maxP / e) * 100 }
+        h.botId = duenoIA(p.id)
     }
+
+    /** Bot IA que tiene abierta la posición [posId] (0 si ninguno). Válido hasta que [cuentaBot] limpia posId. */
+    private fun duenoIA(posId: Long): Long = bots.firstOrNull { it.tipo == "IA" && it.posId == posId }?.id ?: 0L
 
     /** Cierra la posición entera o una [fraccion] (0–1) a mercado. */
     fun cerrarFuturo(id: Long, precio: Double, motivo: String = "Close", t: Long = ahora(), fraccion: Double = 1.0) {
@@ -415,7 +425,7 @@ class Simulador {
             posiciones.remove(p)
             val px = if (p.clave == clave) precio else precios[p.clave] ?: p.entrada
             historial.add(Operacion(t, Mercado.FUT, p.simbolo, "${if (p.long) "Long" else "Short"} ${p.apal}x cross", p.entrada, px, p.qty,
-                -p.margen + p.funding, 0.0, "Liquidated"))
+                -p.margen + p.funding, 0.0, "Liquidated").apply { botId = duenoIA(p.id) })
         }
         if (fut > 0) movimientos.add(Movimiento(t, "Liquidation", Mercado.FUT, -fut, "Cross margin liquidation"))
         fut = 0.0
@@ -912,7 +922,7 @@ class Simulador {
                     val peor = minOf(b.valorFGrid(lo), b.valorFGrid(hi))
                     if (peor <= b.inversion * MANT) {
                         bots.remove(b)
-                        historial.add(Operacion(t, Mercado.FUT, b.simbolo, "Futures grid", b.inversion, 0.0, 0.0, -b.inversion, 0.0, "Liquidated"))
+                        historial.add(Operacion(t, Mercado.FUT, b.simbolo, "Futures grid", b.inversion, 0.0, 0.0, -b.inversion, 0.0, "Liquidated").apply { botId = b.id })
                         eventos.add("FUTURES GRID ${b.simbolo} LIQUIDATED: margin lost"); cambio = true; continue
                     }
                     for (i in 0 until b.n) {
@@ -923,14 +933,14 @@ class Simulador {
                             else if (b.conBase[i] && hi >= b.nivel(i + 1)) { val px = b.nivel(i + 1); val q = b.qtyCelda[i]
                                 val pnl = q * (px - b.est[i]) - q * px * COM_MAKER
                                 b.caja += pnl; b.beneficio += pnl; b.conBase[i] = false; b.qtyCelda[i] = 0.0; b.operaciones++; cambio = true
-                                historial.add(Operacion(t, Mercado.FUT, b.simbolo, "Grid long ${b.apalMax}x", b.est[i], px, q, pnl, q * px * COM_MAKER, "Futures grid")) }
+                                historial.add(Operacion(t, Mercado.FUT, b.simbolo, "Grid long ${b.apalMax}x", b.est[i], px, q, pnl, q * px * COM_MAKER, "Futures grid").apply { botId = b.id }) }
                         } else {
                             if (!b.conBase[i] && hi >= b.nivel(i + 1)) { val px = b.nivel(i + 1); val q = noc / px
                                 b.conBase[i] = true; b.qtyCelda[i] = -q; b.est[i] = px; b.caja -= q * px * COM_MAKER; b.operaciones++; cambio = true }
                             else if (b.conBase[i] && lo <= b.nivel(i)) { val px = b.nivel(i); val q = -b.qtyCelda[i]
                                 val pnl = q * (b.est[i] - px) - q * px * COM_MAKER
                                 b.caja += pnl; b.beneficio += pnl; b.conBase[i] = false; b.qtyCelda[i] = 0.0; b.operaciones++; cambio = true
-                                historial.add(Operacion(t, Mercado.FUT, b.simbolo, "Grid short ${b.apalMax}x", b.est[i], px, q, pnl, q * px * COM_MAKER, "Futures grid")) }
+                                historial.add(Operacion(t, Mercado.FUT, b.simbolo, "Grid short ${b.apalMax}x", b.est[i], px, q, pnl, q * px * COM_MAKER, "Futures grid").apply { botId = b.id }) }
                         }
                     }
                 }
@@ -985,7 +995,7 @@ class Simulador {
                 var v = b.caja
                 for (i in 0 until b.n) if (b.conBase[i]) { val q = b.qtyCelda[i]; v += q * (precio - b.est[i]) - Math.abs(q) * precio * COM_TAKER }
                 v = v.coerceAtLeast(0.0); fut += v
-                historial.add(Operacion(t, Mercado.FUT, b.simbolo, "Futures grid stopped", b.inversion, v, 0.0, v - b.inversion, 0.0, "Futures grid"))
+                historial.add(Operacion(t, Mercado.FUT, b.simbolo, "Futures grid stopped", b.inversion, v, 0.0, v - b.inversion, 0.0, "Futures grid").apply { botId = b.id })
             }
             "DCAM", "MM" -> {
                 val venta = b.base * precio * (1 - COM_SPOT); val total = b.caja + venta; spot += total
@@ -1271,7 +1281,7 @@ class Simulador {
             .put("pid", b.posId).put("uv", b.ultVela).put("gan", b.ganadas).put("md", b.modo)
             .put("par", JSONArray().apply { b.par.forEach { put(it) } }).put("est", JSONArray().apply { b.est.forEach { put(it) } }).put("ces", b.cesta).put("pa", b.padre)) } })
         put("his", JSONArray().apply { historial.takeLast(500).forEach { h -> put(JSONObject().put("t", h.t).put("mk", h.mercado.name).put("s", h.simbolo)
-            .put("ld", h.lado).put("e", h.entrada).put("x", h.salida).put("q", h.qty).put("p", h.pnl).put("c", h.comision).put("m", h.motivo).put("nt", h.nota).put("du", h.dur).put("ae", h.mae).put("fe", h.mfe)) } })
+            .put("ld", h.lado).put("e", h.entrada).put("x", h.salida).put("q", h.qty).put("p", h.pnl).put("c", h.comision).put("m", h.motivo).put("nt", h.nota).put("du", h.dur).put("ae", h.mae).put("fe", h.mfe).put("bi", h.botId)) } })
         put("pre", JSONObject().apply { precios.forEach { (k, v) -> put(k, v) } })
         put("rev", JSONObject().apply { revisado.forEach { (k, v) -> put(k, v) } })
         put("fr", JSONObject().apply { tasaFunding.forEach { (k, v) -> put(k, v) } })
@@ -1322,7 +1332,7 @@ class Simulador {
             o.optJSONArray("his")?.let { a -> for (i in 0 until a.length()) { val h = a.getJSONObject(i)
                 historial.add(Operacion(h.getLong("t"), Mercado.valueOf(h.getString("mk")), h.getString("s"), h.getString("ld"), h.getDouble("e"),
                     h.getDouble("x"), h.getDouble("q"), h.getDouble("p"), h.getDouble("c"), h.getString("m"), h.optString("nt")).apply {
-                    dur = h.optLong("du", 0); mae = h.optDouble("ae", 0.0); mfe = h.optDouble("fe", 0.0) }) } }
+                    dur = h.optLong("du", 0); mae = h.optDouble("ae", 0.0); mfe = h.optDouble("fe", 0.0); botId = h.optLong("bi", 0L) }) } }
             o.optJSONObject("pre")?.let { p -> p.keys().forEach { k -> precios[k] = p.getDouble(k) } }
             o.optJSONObject("rev")?.let { p -> p.keys().forEach { k -> revisado[k] = p.getLong(k) } }
             o.optJSONObject("fr")?.let { p -> p.keys().forEach { k -> tasaFunding[k] = p.getDouble(k) } }

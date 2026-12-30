@@ -169,7 +169,39 @@ class BotMultiTest {
             assertEquals(1, s.eventos.count { it.contains("regime is mixed") })
             BotIA.aplicarMulti(s, listOf(BotIA.PlanMulti(p.botId, emptyList(), emptyList(), T0 + 2 * H, neutral = true)))
             assertEquals(1, s.eventos.count { it.contains("regime is mixed") })   // sin repetir el aviso en cada vela
-        } finally { BotIA.fijarSesgo(0, false, 0) }
+        } finally { BotIA.fijarSesgo(0, false, 0); BotIA.olvidarAvisos() }
+    }
+
+    /**
+     * Un fallo de red al leer el régimen NO es "mercado lateral": antes se cacheaba sesgo 0
+     * durante 10 min, así que el bot multi dejaba de abrir y avisaba de un mercado lateral que
+     * nadie había medido. Ahora se distingue "desconocido" y la vela no se da por escaneada,
+     * para reintentar en cuanto vuelva la red.
+     */
+    @Test fun multiDistingueFalloDeRedDeMercadoLateral() {
+        try {
+            BotIA.fijarSesgo(0, false, ahora(), ok = false)          // la última lectura falló
+            assertNull(BotIA.sesgoEnCache())                         // no hay régimen fiable que enseñar
+            val s = Simulador(); s.crearBotMulti("1h", 8, 100.0, 3, 60, T0)
+            val m = s.bots.single { it.tipo == "MULTI" }
+            val p = BotIA.calcularMulti(BotIA.tareasMulti(s, T0 + H)).single()
+            assertTrue(p.sinRegimen); assertFalse(p.neutral); assertTrue(p.abrir.isEmpty())
+            BotIA.aplicarMulti(s, listOf(p))
+            assertTrue(s.eventos.any { it.contains("could not read the BTC market regime") })
+            assertFalse(s.eventos.any { it.contains("regime is mixed") })   // no se miente llamándolo lateral
+            // la vela no se consume: el escaneo se reintenta en cuanto haya lectura
+            assertEquals(0L, m.ultVela)
+            assertEquals(1, BotIA.tareasMulti(s, T0 + H).size)
+            // y el aviso no se repite en cada vuelta
+            BotIA.aplicarMulti(s, listOf(p))
+            assertEquals(1, s.eventos.count { it.contains("could not read the BTC market regime") })
+            // en cambio, un lateral MEDIDO de verdad sí consume la vela
+            BotIA.fijarSesgo(0, false, ahora(), ok = true)
+            val q = BotIA.calcularMulti(BotIA.tareasMulti(s, T0 + H)).single()
+            assertTrue(q.neutral); assertFalse(q.sinRegimen)
+            BotIA.aplicarMulti(s, listOf(q))
+            assertEquals(q.velaStamp, m.ultVela)
+        } finally { BotIA.fijarSesgo(0, false, 0); BotIA.olvidarAvisos() }
     }
 
     @Test fun losHijosDelMultiSoloAbrenAFavorDelRegimen() {
@@ -190,6 +222,6 @@ class BotMultiTest {
             val s2 = Simulador(); s2.crearBotIA("B", "", "BTC", "1h", 100.0, 10, 60, T0)
             BotIA.aplicar(s2, listOf(senal(s2.bots.single().id, T0 + 3 * H)))
             assertEquals(1, s2.posiciones.size)
-        } finally { BotIA.fijarSesgo(0, false, 0) }
+        } finally { BotIA.fijarSesgo(0, false, 0); BotIA.olvidarAvisos() }
     }
 }

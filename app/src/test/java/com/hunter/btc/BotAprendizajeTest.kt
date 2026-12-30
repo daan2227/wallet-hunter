@@ -52,6 +52,47 @@ class BotAprendizajeTest {
         assertTrue(3 in malas); assertTrue(10 !in malas)
     }
 
+    // ── atribución: cada bot aprende sólo de SUS cierres ──
+
+    /**
+     * No hay guarda entre tipos de bot: una rejilla de futuros y un bot IA pueden convivir en
+     * la misma moneda. Antes, emparejando sólo por símbolo, los cierres de la rejilla entraban
+     * en el aprendizaje del bot IA (entrenaba con resultados que no eran suyos).
+     */
+    @Test fun noMezclaLosCierresDeOtroBot() {
+        val t = 1_700_000_000L
+        val mio = Simulador.Operacion(t, Simulador.Mercado.FUT, "BTC", "Long 5x", 100.0, 103.0, 1.0, 3.0, 0.1, "Take-profit")
+            .apply { botId = 7L }
+        val ajeno = Simulador.Operacion(t + 60, Simulador.Mercado.FUT, "BTC", "Grid long 5x", 100.0, 97.0, 1.0, -3.0, 0.1, "Futures grid")
+            .apply { botId = 9L }                                  // rejilla de futuros en la misma moneda
+        val cs = BotAprendizaje.cierresDe(listOf(mio, ajeno), "BTC", t, botId = 7L)
+        assertEquals(1, cs.size)
+        assertTrue(cs[0].pnl > 0)                                  // sólo el suyo, el de la rejilla no
+        // sin filtrar por bot (como hacía antes) entran los dos
+        assertEquals(2, BotAprendizaje.cierresDe(listOf(mio, ajeno), "BTC", t).size)
+    }
+
+    /** Los registros antiguos (sin dueño) se siguen aceptando: actualizar no debe borrar el histórico. */
+    @Test fun aceptaLosCierresSinDuenoDelHistoricoAntiguo() {
+        val t = 1_700_000_000L
+        val viejo = Simulador.Operacion(t, Simulador.Mercado.FUT, "BTC", "Long 5x", 100.0, 103.0, 1.0, 3.0, 0.1, "Take-profit")
+        assertEquals(0L, viejo.botId)
+        assertEquals(1, BotAprendizaje.cierresDe(listOf(viejo), "BTC", t, botId = 7L).size)
+    }
+
+    /** El simulador etiqueta el cierre con el bot IA dueño de la posición. */
+    @Test fun elSimuladorEtiquetaElCierreConSuBot() {
+        val s = Simulador(); val t = 1_700_000_000L
+        assertEquals(null, s.crearBotIA("B", "", "BTC", "1h", 100.0, 10, 60, t))
+        val b = s.bots.single()
+        s.senalIA(b.id, 1, 80, 99.0, 104.0, 5, 100.0, t + 3600, t + 3600)
+        assertEquals(1, s.posiciones.size)
+        s.cerrarFuturo(s.posiciones[0].id, 103.0, t = t + 7200)
+        val cierre = s.historial.last { it.salida > 0 && !it.lado.startsWith("Open") }
+        assertEquals(b.id, cierre.botId)
+        assertEquals(1, BotAprendizaje.cierresDe(s.historial, "BTC", t, b.id).size)
+    }
+
     @Test fun expectativaNegativaSubeAunqueAcierteMitad() {
         // 6 ganan +0.2 (break-even tras comisiones), 6 pierden -1.3 → 50% aciertos pero neto < 0
         val cierres = List(6) { c(true, 0.2) } + List(6) { c(false, -1.3) }

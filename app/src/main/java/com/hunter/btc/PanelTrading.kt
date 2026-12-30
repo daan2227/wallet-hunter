@@ -516,7 +516,7 @@ class PanelTrading(private val act: MainActivity, private val activo: () -> Merc
             addView(dato("Now", if (pos == null) (if (b.ultVela == 0L) "waiting for the first closed candle" else "flat, waiting for a signal")
                 else "${if (pos.long) "Long" else "Short"} ${pos.apal}x from ${fmtSim(pos.entrada)} · ${signo(vivo)}", if (pos == null) DexTema.TXT2 else if (vivo >= 0) DexTema.UP else DexTema.DOWN))
             run {
-                val aj = BotAprendizaje.ajustar(BotAprendizaje.cierresDe(sim.historial, b.simbolo, b.creado), b.umbral)
+                val aj = BotAprendizaje.ajustar(BotAprendizaje.cierresDe(sim.historial, b.simbolo, b.creado, b.id), b.umbral)
                 val pausas = listOfNotNull(if (!aj.permitirLargo) "longs paused" else null, if (!aj.permitirCorto) "shorts paused" else null).joinToString(", ")
                 addView(dato("Learning", "min confidence ${aj.umbralMin}%" + if (pausas.isNotEmpty()) " · $pausas" else "",
                     if (pausas.isNotEmpty()) DexTema.WARN else DexTema.TXT2))
