@@ -10,15 +10,18 @@
 //! (`field`) sobre millones de casos aleatorios (ver tests). Esa prueba
 //! diferencial es la red de seguridad del cambio.
 //!
-//! ESTADO: correcto y probado, pero AÚN NO cableado al grupo. Medido en host
-//! x86-64 (ver `src/bench.rs`), esta versión *segura* NO gana al 4×64: ~31 ns/mul
-//! frente a ~24 ns, porque la reducción aquí propaga el acarreo en varias pasadas
-//! mientras que el 4×64 lo compila LLVM a cadenas casi óptimas. La ganancia real
-//! del 5×52 (la que aprovecha libsecp256k1) exige una reducción *entrelazada* con
-//! la acumulación —código delicado que no conviene reproducir de memoria para la
-//! aritmética que deriva claves— y, sobre todo, medirla en un móvil ARM real (que
-//! es donde el 5×52 rinde, por no tener mulx/adcx). Se deja como cimiento probado
-//! para ese trabajo futuro; cablearlo hoy haría el motor MÁS LENTO en x86.
+//! ESTADO: correcto y probado, pero NO cableado al grupo — y descartado por
+//! medición. Esta versión *segura* pierde contra el 4×64 en AMBAS plataformas:
+//!   · host x86-64 : ~31 ns/mul (5×52) vs ~24 ns (4×64)
+//!   · móvil ARM64 : 51.5 ns/mul y 48.8 ns/sqr (5×52) vs 26.6/27.5 ns (4×64) — 2× peor
+//!     (medido con `tools/bench-android`; add5 11.2 ns ≈ add 10.9 ns, empate)
+//! El motivo: la reducción aquí propaga el acarreo en varias pasadas, mientras que
+//! el 4×64 schoolbook con productos u128 lo compila LLVM a cadenas casi óptimas, y
+//! aarch64 además tiene umulh rápido. La única forma de que el 5×52 ganara sería la
+//! reducción *entrelazada* con la acumulación de libsecp256k1 —código muy delicado,
+//! de alto riesgo para la aritmética que deriva claves, y con margen incierto en
+//! aarch64 (que ya multiplica 64×64→128 barato). Conclusión: NO vale la pena. Se
+//! deja como cimiento probado y documentado; cablearlo hoy haría el motor más lento.
 
 use super::field::{self as f4, Fe};
 
